@@ -28,7 +28,7 @@ Open http://localhost:8080, create a library, and add a source on mount `archive
 
 ## Develop
 
-You need Rust 1.93 or later, Node 24 and Docker.
+You need Rust 1.94 or later, Node 24 and Docker.
 
 ```sh
 docker run -d --name assistdms-pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5432:5432 pgvector/pgvector:0.8.7-pg18-trixie

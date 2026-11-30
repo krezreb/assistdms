@@ -1,9 +1,0 @@
-# Advisories for crates that appear in Cargo.lock but are never compiled.
-# sqlx 0.8 lists its MySQL and SQLite drivers in the lockfile even with those
-# features off; `cargo tree -i <crate> --target all -e all` finds no path to them.
-# Re-check and drop these when upgrading sqlx (0.9 needs Rust 1.94).
-[advisories]
-ignore = [
-    "RUSTSEC-2023-0071", # rsa: Marvin timing attack; only via sqlx-mysql, not built
-    "RUSTSEC-2026-0459", # libsqlite3-sys; only via sqlx-sqlite, not built
-]

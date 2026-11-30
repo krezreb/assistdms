@@ -6,7 +6,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM rust:1.93.1-slim-trixie AS server
+FROM rust:1.94.1-slim-trixie AS server
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
