@@ -1,9 +1,14 @@
-//! AssistDMS server: HTTP API, local accounts and library scope (SPEC.md §12, §13.1).
+//! AssistDMS server: HTTP API, local accounts, library scope and the file catalog.
 
 mod auth;
+pub mod jobs;
 mod libraries;
+pub mod scan;
+mod sources;
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::Context;
 
 use axum::{
     Json, Router,
@@ -29,16 +34,70 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; \
                    base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
+/// Runtime settings, from environment variables (see README).
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Operator-provisioned mount alias -> container path. Sources reference aliases only.
+    pub mounts: BTreeMap<String, PathBuf>,
+    /// Built Vue app; `None` serves the API only.
+    pub static_dir: Option<PathBuf>,
+    /// A file must be unmodified this long before it is hashed.
+    pub settle: Duration,
+    /// How long a vanished file stays available before it is marked missing.
+    pub missing_grace: Duration,
+    pub max_upload_bytes: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            mounts: BTreeMap::new(),
+            static_dir: None,
+            settle: Duration::from_secs(30),
+            missing_grace: Duration::from_secs(24 * 3600),
+            max_upload_bytes: 250 << 20,
+        }
+    }
+}
+
+impl Config {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let mut cfg = Config::default();
+        for pair in std::env::var("MOUNTS").unwrap_or_default().split(',') {
+            if pair.trim().is_empty() {
+                continue;
+            }
+            let (name, path) = pair
+                .split_once('=')
+                .context("MOUNTS looks like name=/path,...")?;
+            cfg.mounts.insert(name.trim().into(), path.trim().into());
+        }
+        cfg.static_dir = std::env::var_os("STATIC_DIR").map(PathBuf::from);
+        let number = |name: &str, default: u64| -> anyhow::Result<u64> {
+            std::env::var(name).map_or(Ok(default), |v| {
+                v.parse().with_context(|| format!("invalid {name}"))
+            })
+        };
+        cfg.settle = Duration::from_secs(number("SETTLE_SECONDS", 30)?);
+        cfg.missing_grace = Duration::from_secs(number("MISSING_GRACE_SECONDS", 24 * 3600)?);
+        cfg.max_upload_bytes = number("MAX_UPLOAD_MIB", 250)? << 20;
+        Ok(cfg)
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
+    cfg: Arc<Config>,
     login_limiter: auth::LoginLimiter,
 }
 
-/// The whole HTTP surface. `static_dir` holds the built Vue app; `None` serves the API only.
-pub fn app(db: PgPool, static_dir: Option<PathBuf>) -> Router {
+/// The whole HTTP surface.
+pub fn app(db: PgPool, cfg: Config) -> Router {
+    let static_dir = cfg.static_dir.clone();
     let state = AppState {
         db,
+        cfg: Arc::new(cfg),
         login_limiter: Default::default(),
     };
     let api = Router::new()
@@ -55,6 +114,12 @@ pub fn app(db: PgPool, static_dir: Option<PathBuf>) -> Router {
             "/v1/libraries/{id}/members/{username}",
             put(libraries::set_member).delete(libraries::remove_member),
         )
+        .route("/v1/mounts", get(sources::mounts))
+        .route("/v1/sources", get(sources::list).post(sources::create))
+        .route("/v1/sources/{id}/scan", post(sources::scan))
+        .route("/v1/inboxes/{id}/items", get(sources::inbox_items))
+        .route("/v1/inboxes/{id}/uploads", post(sources::upload))
+        .route("/v1/documents", get(sources::documents))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such endpoint") })
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ApiError, api, setCsrfToken, type Me } from './api'
+import LibraryPanel from './LibraryPanel.vue'
 import { platform } from './platform'
 
 const me = ref<Me | null>(null)
@@ -79,10 +80,8 @@ const createLibrary = () =>
     </form>
     <template v-else>
       <h1>Libraries</h1>
-      <ul v-if="me.libraries.length">
-        <li v-for="lib in me.libraries" :key="lib.id">{{ lib.name }} <small>({{ lib.role }})</small></li>
-      </ul>
-      <p v-else>You are not a member of any library yet.</p>
+      <LibraryPanel v-for="lib in me.libraries" :key="lib.id" :library="lib" @error="error = $event" />
+      <p v-if="!me.libraries.length">You are not a member of any library yet.</p>
       <form v-if="me.is_admin" @submit.prevent="createLibrary">
         <label>New library <input v-model="libraryName" required maxlength="200" /></label>
         <button>Create</button>
@@ -107,6 +106,10 @@ header {
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
+}
+section {
+  border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  margin-top: 1rem;
 }
 form,
 label {

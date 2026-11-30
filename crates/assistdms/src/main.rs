@@ -1,7 +1,4 @@
-use std::{
-    io::{BufRead, IsTerminal},
-    path::PathBuf,
-};
+use std::io::{BufRead, IsTerminal};
 
 use anyhow::Context;
 use sqlx::{
@@ -10,9 +7,10 @@ use sqlx::{
 };
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: assistdms serve | migrate | create-user <username> [--admin]
+const USAGE: &str = "usage: assistdms serve | worker | migrate | create-user <username> [--admin]
   create-user reads the password from the first line of stdin
-  env: DATABASE_URL, DATABASE_PASSWORD_FILE, LISTEN (default 127.0.0.1:8080), STATIC_DIR";
+  env: DATABASE_URL, DATABASE_PASSWORD_FILE, LISTEN (default 127.0.0.1:8080), STATIC_DIR,
+       MOUNTS (name=/path,...), SETTLE_SECONDS, MISSING_GRACE_SECONDS, MAX_UPLOAD_MIB";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -26,6 +24,19 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["serve"] => serve().await,
+        ["worker"] => {
+            let cfg = assistdms::Config::from_env()?;
+            let db = connect().await?;
+            assistdms::MIGRATOR
+                .run(&db)
+                .await
+                .context("database migration failed")?;
+            tracing::info!("worker started");
+            tokio::select! {
+                result = assistdms::jobs::run_worker(db, cfg) => result,
+                _ = shutdown() => Ok(()),
+            }
+        }
         ["migrate"] => {
             assistdms::MIGRATOR.run(&connect().await?).await?;
             Ok(())
@@ -47,18 +58,18 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn serve() -> anyhow::Result<()> {
+    let cfg = assistdms::Config::from_env()?;
     let db = connect().await?;
     assistdms::MIGRATOR
         .run(&db)
         .await
         .context("database migration failed")?;
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
-    let static_dir = std::env::var_os("STATIC_DIR").map(PathBuf::from);
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("cannot listen on {listen}"))?;
     tracing::info!("listening on {listen}");
-    axum::serve(listener, assistdms::app(db, static_dir))
+    axum::serve(listener, assistdms::app(db, cfg))
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())

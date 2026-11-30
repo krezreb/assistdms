@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{ApiError, AppState, audit, auth::CurrentUser};
@@ -154,6 +154,31 @@ pub async fn remove_member(
         json!({}),
     )
     .await
+}
+
+/// Requires one of `allowed` roles in the library. Non-members get 404, so the existence of
+/// other libraries does not leak.
+pub async fn require_role(
+    db: impl PgExecutor<'_>,
+    user: &CurrentUser,
+    library_id: Uuid,
+    allowed: &[&str],
+) -> Result<(), ApiError> {
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM library_members WHERE library_id = $1 AND user_id = $2",
+    )
+    .bind(library_id)
+    .bind(user.id)
+    .fetch_optional(db)
+    .await?;
+    match role {
+        Some(role) if allowed.contains(&role.as_str()) => Ok(()),
+        Some(_) => Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "your library role does not allow this",
+        )),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "not found")),
+    }
 }
 
 /// Requires the caller to be a library admin, and locks the library row so concurrent

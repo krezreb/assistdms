@@ -1,68 +1,11 @@
-//! API checks against a real PostgreSQL. DATABASE_URL must point at a server where the
-//! tests may create throwaway databases (see README).
+//! Accounts, sessions and library scope over the HTTP API.
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
-};
-use serde_json::{Value, json};
+mod common;
+
+use axum::http::StatusCode;
+use common::{PW, call, login};
+use serde_json::json;
 use sqlx::PgPool;
-use tower::ServiceExt;
-
-const PW: &str = "correct horse battery";
-
-/// Cookie header value and CSRF token of a logged-in session.
-type Session = (String, String);
-
-async fn call(
-    app: &Router,
-    method: &str,
-    uri: &str,
-    session: Option<&Session>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut req = Request::builder().method(method).uri(uri);
-    if let Some((cookie, csrf)) = session {
-        req = req
-            .header(header::COOKIE, cookie)
-            .header("x-csrf-token", csrf);
-    }
-    let req = match body {
-        Some(b) => req
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(b.to_string())),
-        None => req.body(Body::empty()),
-    };
-    let res = app.clone().oneshot(req.unwrap()).await.unwrap();
-    let status = res.status();
-    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
-async fn login(app: &Router, username: &str) -> Session {
-    let body = json!({ "username": username, "password": PW }).to_string();
-    let req = Request::post("/api/v1/session")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body))
-        .unwrap();
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let cookie = res.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .to_owned();
-    for attr in ["HttpOnly", "Secure", "SameSite=Strict"] {
-        assert!(cookie.contains(attr), "{cookie}");
-    }
-    let me: Value =
-        serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
-    let cookie = cookie.split(';').next().unwrap().to_owned();
-    (cookie, me["csrf_token"].as_str().unwrap().to_owned())
-}
 
 #[sqlx::test(migrator = "assistdms::MIGRATOR")]
 async fn auth_and_library_scope(db: PgPool) {
@@ -74,7 +17,7 @@ async fn auth_and_library_scope(db: PgPool) {
             .await
             .is_err()
     );
-    let app = assistdms::app(db, None);
+    let app = assistdms::app(db, assistdms::Config::default());
 
     let wrong = json!({ "username": "alice", "password": "not the password" });
     let (s, err) = call(&app, "POST", "/api/v1/session", None, Some(wrong)).await;
@@ -164,7 +107,7 @@ async fn failed_logins_are_throttled(db: PgPool) {
     assistdms::create_user(&db, "erin", PW, false)
         .await
         .unwrap();
-    let app = assistdms::app(db, None);
+    let app = assistdms::app(db, assistdms::Config::default());
     let attempt = |password: &str| {
         let body = json!({ "username": "erin", "password": password });
         call(&app, "POST", "/api/v1/session", None, Some(body))
