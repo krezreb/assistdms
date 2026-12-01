@@ -2,6 +2,7 @@
 
 mod auth;
 mod documents;
+pub mod embeddings;
 pub mod extract;
 pub mod jobs;
 mod libraries;
@@ -53,6 +54,10 @@ pub struct Config {
     pub max_pages: u32,
     /// Page previews; written by the worker, read by the web server.
     pub cache_dir: PathBuf,
+    /// Local Ollama endpoint for embeddings, e.g. `http://ollama:11434`.
+    pub ollama_url: Option<String>,
+    /// Embedding model the worker builds, e.g. `qwen3-embedding:0.6b`.
+    pub embed_model: Option<String>,
 }
 
 impl Default for Config {
@@ -65,6 +70,8 @@ impl Default for Config {
             max_file_bytes: 250 << 20,
             max_pages: 500,
             cache_dir: std::env::temp_dir().join("assistdms-cache"),
+            ollama_url: None,
+            embed_model: None,
         }
     }
 }
@@ -96,6 +103,9 @@ impl Config {
         if let Some(dir) = std::env::var_os("CACHE_DIR") {
             cfg.cache_dir = dir.into();
         }
+        let set = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        cfg.ollama_url = set("OLLAMA_URL").map(|u| u.trim_end_matches('/').to_owned());
+        cfg.embed_model = set("EMBED_MODEL");
         Ok(cfg)
     }
 }
@@ -153,6 +163,11 @@ pub fn app(db: PgPool, cfg: Config) -> Router {
             get(documents::preview),
         )
         .route("/v1/search", post(documents::search))
+        .route("/v1/embedding-models", get(embeddings::list_models))
+        .route(
+            "/v1/embedding-models/{id}/activate",
+            post(embeddings::activate_model),
+        )
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such endpoint") })
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,

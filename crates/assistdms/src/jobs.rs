@@ -11,12 +11,12 @@ use sqlx::{PgExecutor, PgPool};
 use tracing::Instrument;
 use uuid::Uuid;
 
-use crate::{Config, extract, scan};
+use crate::{Config, embeddings, extract, scan};
 
 const LEASE: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_secs(2);
 const SCHEDULE_EVERY: Duration = Duration::from_secs(30);
-const KINDS: &[&str] = &["scan_source", "extract_revision"];
+const KINDS: &[&str] = &["scan_source", "extract_revision", "embed_revision"];
 
 #[derive(sqlx::FromRow)]
 pub struct Job {
@@ -140,6 +140,9 @@ pub async fn run_worker(db: PgPool, cfg: Config) -> anyhow::Result<()> {
     loop {
         if tokio::time::Instant::now() >= next_schedule {
             schedule_due_scans(&db).await?;
+            if let Err(e) = embeddings::maintain(&db, &cfg).await {
+                tracing::warn!(error = format!("{e:#}"), "embedding maintenance failed");
+            }
             next_schedule += SCHEDULE_EVERY;
         }
         if !work_once(&db, &cfg).await? {
@@ -221,6 +224,7 @@ async fn execute(db: &PgPool, cfg: &Config, job: &Job) -> anyhow::Result<Done> {
             Ok(Done::Pending)
         }
         "extract_revision" => extract::run(db, cfg, job).await,
+        "embed_revision" => embeddings::run(db, cfg, job).await,
         other => anyhow::bail!("unknown job kind {other}"),
     }
 }

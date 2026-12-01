@@ -4,6 +4,7 @@ import { ApiError, api, connected, setCsrfToken, type Me } from './api'
 import AppLink from './AppLink.vue'
 import DocumentView from './DocumentView.vue'
 import LibraryPanel from './LibraryPanel.vue'
+import ModelsPanel from './ModelsPanel.vue'
 import SearchView from './SearchView.vue'
 import { platform } from './platform'
 import { route } from './router'
@@ -126,6 +127,7 @@ const createLibrary = () =>
         <label>New library <input v-model="libraryName" required maxlength="200" /></label>
         <button>Create</button>
       </form>
+      <ModelsPanel v-if="me.is_admin" @error="report" />
     </template>
   </main>
   <footer>Platform: {{ platform.kind }}</footer>

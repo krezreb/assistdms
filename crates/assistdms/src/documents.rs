@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     ApiError, AppState, audit,
     auth::CurrentUser,
-    extract, jobs,
+    embeddings, extract, jobs,
     libraries::require_role,
     scan::{self, FileStat},
     sources::{EDIT, LibraryFilter, READ},
@@ -438,6 +438,8 @@ pub async fn preview(
 #[derive(Deserialize)]
 pub struct SearchRequest {
     query: String,
+    /// `hybrid` (default), `keyword` or `semantic`.
+    mode: Option<String>,
     /// Narrows the search to these libraries; membership still applies.
     library_ids: Option<Vec<Uuid>>,
     limit: Option<i64>,
@@ -454,14 +456,27 @@ struct Hit {
     page: i32,
     /// The query matched an identifier exactly, ignoring punctuation and spacing.
     exact: bool,
+    /// Relevance for ordering only: keyword rank, cosine similarity, or fused RRF score.
     rank: f32,
-    /// Page text around the match; terms are wrapped in U+E000 ... U+E001.
+    /// Page text around the match. Keyword matches wrap terms in U+E000 ... U+E001.
     snippet: String,
+    /// Which retrievers found the document: `keyword`, `semantic`.
+    #[sqlx(skip)]
+    matched: Vec<&'static str>,
 }
 
-/// Keyword search over page text and titles of current, available revisions. Identifier-like
-/// queries (letters and digits, at least 4 characters with a digit) also match exactly,
-/// ignoring punctuation and spacing, and rank first.
+/// Candidates per retriever before fusion.
+const CANDIDATES: i64 = 50;
+/// Reciprocal rank fusion constant (SPEC.md §9.1).
+const RRF_K: f32 = 60.0;
+
+/// Search over current, available revisions in the caller's libraries (SPEC.md §9.1).
+///
+/// Keyword: page text and titles; identifier-like queries (letters and digits, at least 4
+/// characters with a digit) also match exactly, ignoring punctuation and spacing, and rank
+/// first. Semantic: nearest passages by the active embedding model. Hybrid fuses both by
+/// reciprocal rank, keeping exact identifier matches on top; without an active model it falls
+/// back to keyword search with a warning.
 // ponytail: the cursor is an offset; switch to keyset pagination if results shift under users.
 pub async fn search(
     State(st): State<AppState>,
@@ -475,6 +490,13 @@ pub async fn search(
             "query must be 1 to 500 characters",
         ));
     }
+    let mode = req.mode.as_deref().unwrap_or("hybrid");
+    if !["hybrid", "keyword", "semantic"].contains(&mode) {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "mode must be hybrid, keyword or semantic",
+        ));
+    }
     let limit = req.limit.unwrap_or(20).clamp(1, 100);
     let offset: i64 = match req.cursor.as_deref() {
         None => 0,
@@ -482,6 +504,86 @@ pub async fn search(
             .parse()
             .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "invalid cursor"))?,
     };
+    let scope = (user.id, req.library_ids.as_deref());
+
+    if mode == "keyword" {
+        let mut hits = keyword(&st.db, scope, query, limit + 1, offset).await?;
+        let next = (hits.len() as i64 > limit).then(|| (offset + limit).to_string());
+        hits.truncate(limit as usize);
+        return Ok(Json(
+            json!({ "results": hits, "next_cursor": next, "mode": "keyword", "warnings": [] }),
+        ));
+    }
+
+    let mut warnings = Vec::new();
+    let semantic_hits = match embeddings::query_vector(&st.db, &st.cfg, query).await {
+        Ok((model, vector)) => Some(semantic(&st.db, scope, model, vector).await?),
+        Err(why) => {
+            warnings.push(format!("Semantic search is unavailable: {why}."));
+            None
+        }
+    };
+    let used = match (mode, &semantic_hits) {
+        ("hybrid", Some(_)) => "hybrid",
+        ("hybrid", None) => "keyword",
+        _ => "semantic",
+    };
+    let keyword_hits = if mode == "hybrid" {
+        keyword(&st.db, scope, query, CANDIDATES, 0).await?
+    } else {
+        Vec::new()
+    };
+    let fused = fuse(keyword_hits, semantic_hits.unwrap_or_default());
+    let next = (fused.len() as i64 > offset + limit).then(|| (offset + limit).to_string());
+    let page: Vec<Hit> = fused
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .collect();
+    Ok(Json(
+        json!({ "results": page, "next_cursor": next, "mode": used, "warnings": warnings }),
+    ))
+}
+
+/// Combines ranked lists by reciprocal rank fusion, one entry per document. Exact identifier
+/// matches stay first; keyword snippets (with highlights) win over passage text.
+fn fuse(keyword: Vec<Hit>, semantic: Vec<Hit>) -> Vec<Hit> {
+    let mut fused: Vec<Hit> = Vec::new();
+    for (list, name) in [(keyword, "keyword"), (semantic, "semantic")] {
+        for (rank, mut hit) in list.into_iter().enumerate() {
+            let score = 1.0 / (RRF_K + rank as f32 + 1.0);
+            match fused.iter_mut().find(|h| h.document_id == hit.document_id) {
+                Some(existing) => {
+                    existing.rank += score;
+                    existing.matched.push(name);
+                }
+                None => {
+                    hit.rank = score;
+                    hit.matched = vec![name];
+                    fused.push(hit);
+                }
+            }
+        }
+    }
+    fused.sort_by(|a, b| {
+        b.exact
+            .cmp(&a.exact)
+            .then(b.rank.total_cmp(&a.rank))
+            .then(a.document_id.cmp(&b.document_id))
+    });
+    fused
+}
+
+/// Caller and optional library narrowing.
+type Scope<'a> = (Uuid, Option<&'a [Uuid]>);
+
+async fn keyword(
+    db: &PgPool,
+    (user, libraries): Scope<'_>,
+    query: &str,
+    limit: i64,
+    offset: i64,
+) -> sqlx::Result<Vec<Hit>> {
     let compact: String = query
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -522,16 +624,58 @@ pub async fn search(
          ORDER BY b.exact DESC, b.rank DESC, b.document_id \
          LIMIT $6 OFFSET $7",
     )
-    .bind(user.id)
-    .bind(req.library_ids)
+    .bind(user)
+    .bind(libraries)
     .bind(query)
     .bind(identifier)
     .bind(headline)
-    .bind(limit + 1)
+    .bind(limit)
     .bind(offset)
-    .fetch_all(&st.db)
+    .fetch_all(db)
     .await?;
-    let next = (hits.len() as i64 > limit).then(|| (offset + limit).to_string());
-    hits.truncate(limit as usize);
-    Ok(Json(json!({ "results": hits, "next_cursor": next })))
+    for hit in &mut hits {
+        hit.matched = vec!["keyword"];
+    }
+    Ok(hits)
+}
+
+/// Nearest passages by cosine distance, best passage per document.
+async fn semantic(
+    db: &PgPool,
+    (user, libraries): Scope<'_>,
+    model: Uuid,
+    vector: pgvector::Vector,
+) -> sqlx::Result<Vec<Hit>> {
+    let rows: Vec<Hit> = sqlx::query_as(
+        "WITH scope AS (SELECT library_id FROM library_members \
+             WHERE user_id = $1 AND ($2::uuid[] IS NULL OR library_id = ANY($2))) \
+         SELECT d.id AS document_id, d.library_id, d.title, c.revision_id, r.mime, \
+           c.page_no AS page, false AS exact, (1 - (e.embedding <=> $4))::real AS rank, \
+           left(c.text, 300) AS snippet \
+         FROM chunk_embeddings e \
+         JOIN chunks c ON c.id = e.chunk_id \
+         JOIN documents d ON d.current_revision_id = c.revision_id \
+         JOIN document_revisions r ON r.id = c.revision_id \
+         WHERE e.model_id = $3 AND e.library_id IN (SELECT library_id FROM scope) \
+           AND EXISTS (SELECT 1 FROM file_locations l \
+             WHERE l.revision_id = c.revision_id AND l.state = 'available') \
+         ORDER BY e.embedding <=> $4 LIMIT 200",
+    )
+    .bind(user)
+    .bind(libraries)
+    .bind(model)
+    .bind(vector)
+    .fetch_all(db)
+    .await?;
+    let mut best: Vec<Hit> = Vec::new();
+    for mut hit in rows {
+        if best.len() as i64 == CANDIDATES {
+            break;
+        }
+        if !best.iter().any(|b| b.document_id == hit.document_id) {
+            hit.matched = vec!["semantic"];
+            best.push(hit);
+        }
+    }
+    Ok(best)
 }

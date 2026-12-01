@@ -18,7 +18,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    Config,
+    Config, embeddings,
     jobs::{self, Done, Job},
     scan,
 };
@@ -134,6 +134,14 @@ pub async fn run(db: &PgPool, cfg: &Config, job: &Job) -> anyhow::Result<Done> {
     .bind((!pages.is_empty()).then_some(pages.len() as i32))
     .execute(&mut *tx)
     .await?;
+    // Old chunks and vectors went with the old pages; embed the new text.
+    sqlx::query("DELETE FROM revision_embeddings WHERE revision_id = $1")
+        .bind(revision_id)
+        .execute(&mut *tx)
+        .await?;
+    if status != "failed" {
+        embeddings::enqueue_revision(&mut *tx, revision_id).await?;
+    }
     tx.commit().await?;
     Ok(Done::Completed)
 }

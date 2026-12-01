@@ -85,8 +85,30 @@ export interface SearchHit {
   mime: string
   page: number
   exact: boolean
-  /** Page text around the match; highlighted terms are wrapped in U+E000 ... U+E001. */
+  /** Page text around the match; keyword matches wrap terms in U+E000 ... U+E001. */
   snippet: string
+  matched: ('keyword' | 'semantic')[]
+}
+
+export type SearchMode = 'hybrid' | 'keyword' | 'semantic'
+
+export interface SearchResponse {
+  results: SearchHit[]
+  next_cursor: string | null
+  /** The mode actually used: hybrid falls back to keyword without an embedding model. */
+  mode: SearchMode
+  warnings: string[]
+}
+
+export interface EmbeddingModel {
+  id: string
+  provider: string
+  name: string
+  digest: string
+  dimensions: number
+  status: 'building' | 'ready' | 'active' | 'retired'
+  covered: number
+  total: number
 }
 
 export class ApiError extends Error {

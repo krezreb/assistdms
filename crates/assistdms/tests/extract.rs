@@ -4,109 +4,13 @@
 
 mod common;
 
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, time::Duration};
 
-use assistdms::{Config, jobs};
-use axum::{Router, http::StatusCode};
-use common::{PW, Session, call, login, raw};
+use assistdms::jobs;
+use axum::http::StatusCode;
+use common::{FIXTURES, PW, call, login, raw, setup};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use uuid::Uuid;
-
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
-
-struct Setup {
-    db: PgPool,
-    app: Router,
-    cfg: Config,
-    root: PathBuf,
-    alice: Session,
-    library: String,
-}
-
-/// Alice's library with an archive source holding `files` from the fixtures, scanned.
-async fn setup(db: &PgPool, files: &[&str], tweak: impl FnOnce(&mut Config)) -> Setup {
-    let root = std::env::temp_dir().join(format!("assistdms-test-{}", Uuid::new_v4()));
-    fs::create_dir_all(root.join("archive")).unwrap();
-    for file in files {
-        fs::copy(
-            format!("{FIXTURES}/{file}"),
-            root.join("archive").join(file),
-        )
-        .unwrap();
-    }
-    let mut cfg = Config {
-        mounts: [("nas".to_owned(), root.clone())].into(),
-        settle: Duration::ZERO,
-        cache_dir: root.join("cache"),
-        ..Config::default()
-    };
-    tweak(&mut cfg);
-    assistdms::create_user(db, "alice", PW, true).await.unwrap();
-    let app = assistdms::app(db.clone(), cfg.clone());
-    let alice = login(&app, "alice").await;
-    let lib = json!({ "name": "Household" });
-    let (_, lib) = call(&app, "POST", "/api/v1/libraries", Some(&alice), Some(lib)).await;
-    let library = lib["id"].as_str().unwrap().to_owned();
-    let source = json!({ "library_id": library, "name": "Archive", "kind": "archive", "mount": "nas", "path": "archive" });
-    let (status, _) = call(&app, "POST", "/api/v1/sources", Some(&alice), Some(source)).await;
-    assert_eq!(status, StatusCode::CREATED);
-    Setup {
-        db: db.clone(),
-        app,
-        cfg,
-        root,
-        alice,
-        library,
-    }
-}
-
-impl Setup {
-    /// Runs queued jobs (scans, then extractions) until none are due.
-    async fn work(&self) {
-        while jobs::work_once(&self.db, &self.cfg).await.unwrap() {}
-    }
-
-    async fn get(&self, uri: &str) -> Value {
-        let (status, body) = call(&self.app, "GET", uri, Some(&self.alice), None).await;
-        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-        body
-    }
-
-    async fn search(&self, session: &Session, query: &str) -> Vec<Value> {
-        let body = json!({ "query": query });
-        let (status, res) = call(
-            &self.app,
-            "POST",
-            "/api/v1/search",
-            Some(session),
-            Some(body),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{res}");
-        res["results"].as_array().unwrap().clone()
-    }
-
-    /// Document id by title (the file name for scanned files).
-    async fn doc(&self, title: &str) -> String {
-        let docs = self.get("/api/v1/documents").await;
-        let doc = docs
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|d| d["title"] == title);
-        doc.unwrap_or_else(|| panic!("no {title} in {docs}"))["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    }
-}
-
-impl Drop for Setup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
 
 #[sqlx::test(migrator = "assistdms::MIGRATOR")]
 async fn every_supported_format_becomes_searchable_page_text(db: PgPool) {

@@ -12,6 +12,9 @@ x-app: &app
     DATABASE_PASSWORD_FILE: /run/secrets/db_password
     # Mount aliases admins can register sources under (SPEC.md §4.1).
     MOUNTS: archive=/sources/archive,inbox=/sources/inbox
+    # Local embeddings for semantic search. Pull the model first (see README).
+    OLLAMA_URL: http://ollama:11434
+    EMBED_MODEL: ${EMBED_MODEL:-qwen3-embedding:0.6b}
   secrets: [db_password]
   depends_on:
     postgres:
@@ -62,12 +65,36 @@ services:
       - ${INBOX_DIR:-./data/inbox}:/sources/inbox:ro
       - cache:/var/cache/assistdms
 
+  # Local inference, reachable only from the backend network. Embeddings run on the CPU.
+  ollama:
+    image: ollama/ollama:0.40.19
+    networks: [backend]
+    volumes:
+      - ollama:/root/.ollama
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # One-off model download, the only step that needs the internet:
+  #   docker compose -f deploy/compose.yaml --profile setup run --rm ollama-pull
+  ollama-pull:
+    image: ollama/ollama:0.40.19
+    profiles: [setup]
+    networks: [edge]
+    volumes:
+      - ollama:/root/.ollama
+    environment:
+      EMBED_MODEL: ${EMBED_MODEL:-qwen3-embedding:0.6b}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - ollama serve & until ollama list >/dev/null 2>&1; do sleep 1; done; ollama pull "$$EMBED_MODEL"
+
 secrets:
   db_password:
     file: ./secrets/db_password
 
 networks:
-  # No route out: PostgreSQL and the worker cannot reach the LAN or internet (SPEC.md §13.2).
+  # No route out: PostgreSQL, Ollama and the worker cannot reach the LAN or internet (SPEC.md §13.2).
   backend:
     internal: true
   # Only for publishing the web port.
@@ -77,3 +104,5 @@ volumes:
   pgdata:
   # Page previews; rebuilt by reprocessing if lost.
   cache:
+  # Downloaded models.
+  ollama:
