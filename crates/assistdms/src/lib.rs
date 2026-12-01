@@ -5,6 +5,8 @@ mod auth;
 mod documents;
 pub mod embeddings;
 pub mod extract;
+pub mod filing;
+mod inbox;
 pub mod jobs;
 mod libraries;
 mod review;
@@ -20,7 +22,7 @@ use axum::{
     extract::State,
     http::{HeaderValue, Request, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{get, patch, post, put},
 };
 use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool, migrate::Migrator};
@@ -148,7 +150,23 @@ pub fn app(db: PgPool, cfg: Config) -> Router {
         .route("/v1/mounts", get(sources::mounts))
         .route("/v1/sources", get(sources::list).post(sources::create))
         .route("/v1/sources/{id}/scan", post(sources::scan))
-        .route("/v1/inboxes/{id}/items", get(sources::inbox_items))
+        .route("/v1/inboxes/{id}/items", get(inbox::items))
+        .route("/v1/inboxes/{id}", patch(inbox::update_inbox))
+        .route("/v1/inbox-items/{id}/proposals", post(inbox::regenerate))
+        .route("/v1/filing-proposals/{id}", patch(inbox::edit_proposal))
+        .route("/v1/filing-proposals/{id}/decision", post(inbox::decide))
+        .route("/v1/filing-operations", get(inbox::operations))
+        .route("/v1/filing-operations/{id}/undo", post(inbox::undo))
+        .route("/v1/filing-operations/{id}/retry", post(inbox::retry))
+        .route(
+            "/v1/filing-rules",
+            get(inbox::rules).post(inbox::create_rule),
+        )
+        .route(
+            "/v1/filing-rules/{id}",
+            patch(inbox::update_rule).delete(inbox::delete_rule),
+        )
+        .route("/v1/filing-rules/{id}/dry-run", post(inbox::dry_run))
         .route("/v1/inboxes/{id}/uploads", post(sources::upload))
         .route("/v1/documents", get(documents::list))
         .route(

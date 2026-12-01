@@ -29,6 +29,78 @@ export interface Source {
   last_scan_status: 'running' | 'complete' | 'failed' | null
   last_scan_finished_at: string | null
   last_scan_error: string | null
+  /** Inboxes only: approved filings wait while paused. */
+  filing_paused: boolean
+}
+
+export interface Proposal {
+  id: string
+  version: number
+  origin: 'rule' | 'user'
+  status: 'proposed' | 'approved' | 'rejected' | 'superseded'
+  dest_source_id: string | null
+  dest_name: string | null
+  /** Relative path below the destination, already sanitized; exactly what will be created. */
+  path: string | null
+  /** Problems that prevent approval. */
+  blockers: string[]
+  notes: string[]
+}
+
+export type OperationPhase =
+  | 'planned'
+  | 'copying'
+  | 'verified'
+  | 'published'
+  | 'source_cleanup_pending'
+  | 'completed'
+  | 'needs_reconciliation'
+  | 'failed'
+
+export interface InboxItem {
+  id: string
+  document_id: string
+  title: string
+  state: string
+  rel_path: string
+  mime: string
+  size_bytes: number
+  available: boolean
+  extraction_status: ExtractionStatus
+  created_at: string
+  proposal: Proposal | null
+  operation: { id: string; kind: 'file' | 'undo'; phase: OperationPhase; error: string | null } | null
+}
+
+export interface FilingOperation {
+  id: string
+  library_id: string
+  kind: 'file' | 'undo'
+  phase: OperationPhase
+  error: string | null
+  document_id: string
+  title: string
+  approved_by: string
+  from_name: string
+  from_path: string
+  to_name: string
+  to_path: string
+  created_at: string
+  finished_at: string | null
+  can_undo: boolean
+}
+
+export interface FilingRule {
+  id: string
+  library_id: string
+  name: string
+  position: number
+  doc_type: string | null
+  dest_source_id: string
+  dest_name: string
+  template: string
+  enabled: boolean
+  version: number
 }
 
 export type ExtractionStatus = 'pending' | 'done' | 'partial' | 'failed'

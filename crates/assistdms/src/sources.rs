@@ -48,6 +48,7 @@ pub struct SourceRow {
     path: String,
     scan_interval_seconds: i32,
     enabled: bool,
+    filing_paused: bool,
     available: i64,
     missing: i64,
     last_scan_status: Option<String>,
@@ -64,7 +65,7 @@ pub async fn list(
 ) -> Result<Json<Vec<SourceRow>>, ApiError> {
     let rows = sqlx::query_as(
         "SELECT s.id, s.library_id, s.name, s.kind, s.mount, s.path, s.scan_interval_seconds, \
-           s.enabled, \
+           s.enabled, s.filing_paused, \
            (SELECT count(*) FROM file_locations l WHERE l.source_id = s.id AND l.state = 'available') AS available, \
            (SELECT count(*) FROM file_locations l WHERE l.source_id = s.id AND l.state = 'missing') AS missing, \
            r.status AS last_scan_status, r.started_at AS last_scan_started_at, \
@@ -189,40 +190,6 @@ async fn load_source(
             .ok_or(ApiError(StatusCode::NOT_FOUND, "source not found"))?;
     require_role(db, user, source.library_id, roles).await?;
     Ok(source)
-}
-
-#[derive(Serialize, FromRow)]
-pub struct InboxItem {
-    id: Uuid,
-    document_id: Uuid,
-    title: String,
-    state: String,
-    mime: String,
-    size_bytes: i64,
-    available: bool,
-    created_at: DateTime<Utc>,
-}
-
-pub async fn inbox_items(
-    State(st): State<AppState>,
-    user: CurrentUser,
-    Path(id): Path<Uuid>,
-) -> Result<Json<Vec<InboxItem>>, ApiError> {
-    let source = load_source(&st.db, &user, id, READ).await?;
-    // ponytail: newest 200 only; add cursor pagination with the inbox review UI (M5).
-    let items = sqlx::query_as(
-        "SELECT i.id, r.document_id, d.title, i.state, r.mime, r.size_bytes, \
-           l.state = 'available' AS available, i.created_at \
-         FROM inbox_items i \
-         JOIN file_locations l ON l.id = i.location_id \
-         JOIN document_revisions r ON r.id = i.revision_id \
-         JOIN documents d ON d.id = r.document_id \
-         WHERE l.source_id = $1 ORDER BY i.created_at DESC, i.id LIMIT 200",
-    )
-    .bind(source.id)
-    .fetch_all(&st.db)
-    .await?;
-    Ok(Json(items))
 }
 
 #[derive(Deserialize)]

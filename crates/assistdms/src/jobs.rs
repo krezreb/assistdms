@@ -11,17 +11,19 @@ use sqlx::{PgExecutor, PgPool};
 use tracing::Instrument;
 use uuid::Uuid;
 
-use crate::{Config, analyze, embeddings, extract, scan};
+use crate::{Config, analyze, embeddings, extract, filing, scan};
 
 const LEASE: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_secs(2);
 const SCHEDULE_EVERY: Duration = Duration::from_secs(30);
+/// Jobs the worker runs. File moves are not among them: only the filer has write access.
 const KINDS: &[&str] = &[
     "scan_source",
     "extract_revision",
     "embed_revision",
     "analyze_revision",
 ];
+const FILER_KINDS: &[&str] = &["file_operation"];
 
 #[derive(sqlx::FromRow)]
 pub struct Job {
@@ -151,6 +153,9 @@ pub async fn run_worker(db: PgPool, cfg: Config) -> anyhow::Result<()> {
             if let Err(e) = analyze::maintain(&db, &cfg).await {
                 tracing::warn!(error = format!("{e:#}"), "analysis backfill failed");
             }
+            if let Err(e) = filing::maintain(&db, &cfg).await {
+                tracing::warn!(error = format!("{e:#}"), "filing proposals failed");
+            }
             next_schedule += SCHEDULE_EVERY;
         }
         if !work_once(&db, &cfg).await? {
@@ -159,9 +164,27 @@ pub async fn run_worker(db: PgPool, cfg: Config) -> anyhow::Result<()> {
     }
 }
 
-/// Runs one due job, if any. Returns whether there was one.
+/// Filer process: executes approved file moves, the only writes to sources.
+pub async fn run_filer(db: PgPool, cfg: Config) -> anyhow::Result<()> {
+    loop {
+        if !filer_once(&db, &cfg).await? {
+            tokio::time::sleep(IDLE_POLL).await;
+        }
+    }
+}
+
+/// Runs one due worker job, if any. Returns whether there was one.
 pub async fn work_once(db: &PgPool, cfg: &Config) -> anyhow::Result<bool> {
-    match claim(db, KINDS, LEASE).await? {
+    work_once_of(db, cfg, KINDS).await
+}
+
+/// Runs one due file move, if any.
+pub async fn filer_once(db: &PgPool, cfg: &Config) -> anyhow::Result<bool> {
+    work_once_of(db, cfg, FILER_KINDS).await
+}
+
+async fn work_once_of(db: &PgPool, cfg: &Config, kinds: &[&str]) -> anyhow::Result<bool> {
+    match claim(db, kinds, LEASE).await? {
         Some(job) => run_one(db, cfg, job).await.map(|()| true),
         None => Ok(false),
     }
@@ -234,14 +257,17 @@ async fn execute(db: &PgPool, cfg: &Config, job: &Job) -> anyhow::Result<Done> {
         "extract_revision" => extract::run(db, cfg, job).await,
         "embed_revision" => embeddings::run(db, cfg, job).await,
         "analyze_revision" => analyze::run(db, cfg, job).await,
+        "file_operation" => filing::run(db, cfg, job).await,
         other => anyhow::bail!("unknown job kind {other}"),
     }
 }
 
 /// Records a job's final failure where users can see it.
 async fn give_up(db: &PgPool, job: &Job, error: &str) -> anyhow::Result<()> {
-    if job.kind == "extract_revision" {
-        extract::give_up(db, job, error).await?;
+    match job.kind.as_str() {
+        "extract_revision" => extract::give_up(db, job, error).await?,
+        "file_operation" => filing::give_up(db, job, error).await?,
+        _ => {}
     }
     Ok(())
 }

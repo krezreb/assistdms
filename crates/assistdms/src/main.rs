@@ -7,7 +7,8 @@ use sqlx::{
 };
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: assistdms serve | worker | migrate | create-user <username> [--admin]
+const USAGE: &str =
+    "usage: assistdms serve | worker | filer | migrate | create-user <username> [--admin]
   create-user reads the password from the first line of stdin
   env: DATABASE_URL, DATABASE_PASSWORD_FILE, LISTEN (default 127.0.0.1:8080), STATIC_DIR,
        MOUNTS (name=/path,...), SETTLE_SECONDS, MISSING_GRACE_SECONDS, MAX_FILE_MIB, MAX_PAGES,
@@ -35,6 +36,19 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("worker started");
             tokio::select! {
                 result = assistdms::jobs::run_worker(db, cfg) => result,
+                _ = shutdown() => Ok(()),
+            }
+        }
+        ["filer"] => {
+            let cfg = assistdms::Config::from_env()?;
+            let db = connect().await?;
+            assistdms::MIGRATOR
+                .run(&db)
+                .await
+                .context("database migration failed")?;
+            tracing::info!("filer started");
+            tokio::select! {
+                result = assistdms::jobs::run_filer(db, cfg) => result,
                 _ = shutdown() => Ok(()),
             }
         }

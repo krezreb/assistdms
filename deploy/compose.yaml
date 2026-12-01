@@ -67,6 +67,16 @@ services:
       - ${INBOX_DIR:-./data/inbox}:/sources/inbox:ro
       - cache:/var/cache/assistdms
 
+  # Executes approved filings and undos: the only service that writes to the archive, and only
+  # moves files a person approved (SPEC.md §5.8, §14). No network beyond PostgreSQL.
+  filer:
+    <<: *app
+    command: ["filer"]
+    networks: [backend]
+    volumes:
+      - ${ARCHIVE_DIR:-./data/archive}:/sources/archive
+      - ${INBOX_DIR:-./data/inbox}:/sources/inbox
+
   # Local inference, reachable only from the backend network. Runs on the CPU unless you give
   # it a GPU (see README).
   ollama:

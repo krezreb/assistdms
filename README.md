@@ -2,7 +2,7 @@
 
 Self-hosted document intelligence that runs entirely on your own hardware. The design is in [SPEC.md](SPEC.md).
 
-Status: **M4 intelligence.** Local accounts and library roles; read-only archive and inbox sources that are scanned, hashed and catalogued; browser uploads to inboxes; a durable job queue. Every PDF, JPEG, PNG and TIFF is turned into per-page text (Poppler for PDF text, Tesseract OCR in English for scans and images), searchable by words and by identifiers in any punctuation. Documents have a page viewer, editable metadata and an installable PWA. Search also finds passages by meaning, using a local embedding model in Ollama, fused with word search. A local instruction model classifies documents and suggests typed details (invoice numbers, totals, medications, ...) and the people and organizations involved, each with the quote it came from, for you to confirm or reject. No AI answers yet.
+Status: **M5 review-only filing (MVP).** Local accounts and library roles; read-only archive and inbox sources that are scanned, hashed and catalogued; browser uploads to inboxes; a durable job queue. Every PDF, JPEG, PNG and TIFF is turned into per-page text (Poppler for PDF text, Tesseract OCR in English for scans and images), searchable by words and by identifiers in any punctuation. Documents have a page viewer, editable metadata and an installable PWA. Search also finds passages by meaning, using a local embedding model in Ollama, fused with word search. A local instruction model classifies documents and suggests typed details (invoice numbers, totals, medications, ...) and the people and organizations involved, each with the quote it came from, for you to confirm or reject. Inbox files get a proposed archive folder and file name from your filing rules; after you approve the exact path, a separate filer service moves the file safely, and can undo it. No AI answers yet.
 
 ## Run with Docker Compose
 
@@ -10,7 +10,7 @@ Status: **M4 intelligence.** Local accounts and library roles; read-only archive
 mkdir -m 700 -p deploy/secrets
 (umask 022; openssl rand -hex 32 > deploy/secrets/db_password)
 mkdir -p deploy/data/archive deploy/data/inbox
-sudo chown 10001 deploy/data/inbox    # the web container writes uploads here
+sudo chown 10001 deploy/data/inbox deploy/data/archive  # uploads; filing writes into the archive
 docker compose -f deploy/compose.yaml up -d --build
 
 # Download the models into the ollama volume (needs internet once; ~640 MB + ~2.5 GB).
@@ -27,6 +27,9 @@ Open http://localhost:8080, create a library, and add a source on mount `archive
 - The worker parses untrusted files: it copies each original to a private `/tmp`, checks its hash, and runs Poppler and Tesseract there with memory, CPU and time limits. Its network reaches only PostgreSQL. Password-protected, damaged and oversize files are marked failed with the reason; other documents carry on.
 - Semantic search: the worker embeds every document with `EMBED_MODEL` (default `qwen3-embedding:0.6b`) and switches search to it when done. Until then, and whenever Ollama or the model is unavailable, search falls back to words only and says so. To change model, pull the new one, set `EMBED_MODEL` and restart: the old model keeps serving while the new one is built, then an instance admin presses "Use for search" under "Search models". Ollama has no network route out.
 - Analysis: with `CHAT_MODEL` (default `qwen3:4b`) the worker classifies each document and extracts details and names. Everything is a suggestion with its evidence quote, checked against the page text; confirm, correct or reject them on the document page or under Review. Fields you edit and facts you confirm or reject are kept when documents are processed again. On a CPU expect about a minute per document; set `CHAT_MODEL=` (empty) to switch analysis off. To use an NVIDIA GPU, add `gpus: all` to the `ollama` service.
+- Filing (review only): add filing rules under Inbox → Filing rules, e.g. type `invoice` → `Finances/{year}/{issuer}/{date} - {issuer} - {invoice_number}`. Each inbox file gets a proposed path built only from confirmed details or suggestions whose quote was found in the text; missing or conflicting details, existing files (in any letter case) and already-filed copies block approval. Nothing moves until you approve the exact path. The approval is refused if the rule, the details or the file changed since you saw it.
+- The `filer` service is the only one with write access to the archive. It re-checks your permission, the pause switch and the file's SHA-256, copies to a hidden temporary file next to the target, verifies it, and publishes with a hard link, which never replaces an existing file. The inbox original is removed only if it is still exactly the file that was copied; otherwise both copies stay and the history says so. The destination filesystem must support hard links; where it does not (some SMB/NFS shares), filing fails without changing anything. Each step is journalled, so a restart resumes from the journal. Undo moves an unchanged file back if its original inbox name is free.
+- Pausing an inbox's filing stops approvals and pending moves; files keep being indexed and proposed.
 - Page previews live in the `cache` volume. They are derived data; "Extract text again" rebuilds them.
 - A file that disappears is marked missing only after two complete scans and 24 hours. A failed, unmounted or empty source never marks anything missing.
 - The password file is mode 0644 so the container user (uid 10001) can read it. The 0700 directory keeps other host users out.
@@ -45,6 +48,7 @@ cargo test                                        # each test creates a throwawa
 printf '%s\n' 'a long dev password' | cargo run -- create-user admin --admin
 MOUNTS=nas=$HOME/Documents cargo run -- serve    # API on 127.0.0.1:8080
 MOUNTS=nas=$HOME/Documents cargo run -- worker   # scans and other jobs
+MOUNTS=nas=$HOME/Documents cargo run -- filer    # executes approved filings (writes to sources)
 
 # Optional, for semantic search: Ollama with an embedding model, then add to serve and worker:
 #   OLLAMA_URL=http://127.0.0.1:11434 EMBED_MODEL=qwen3-embedding:0.6b CHAT_MODEL=qwen3:4b
@@ -55,7 +59,7 @@ docker exec assistdms-ollama ollama pull qwen3:4b
 cd frontend && npm ci && npm run dev              # UI on http://localhost:5173, proxies /api
 ```
 
-The `assistdms` binary has four commands: `serve`, `worker`, `migrate` and `create-user <username> [--admin]`. It reads these environment variables:
+The `assistdms` binary has five commands: `serve`, `worker`, `filer`, `migrate` and `create-user <username> [--admin]`. It reads these environment variables:
 
 | Variable | Purpose |
 |---|---|
@@ -78,7 +82,7 @@ The `assistdms` binary has four commands: `serve`, `worker`, `migrate` and `crea
 
 | Path | Contents |
 |---|---|
-| `crates/assistdms` | Rust server, worker and CLI: API, auth, library scope, scanner, job queue, extraction, embeddings, search, analysis and review |
+| `crates/assistdms` | Rust server, worker and CLI: API, auth, library scope, scanner, job queue, extraction, embeddings, search, analysis, review and filing |
 | `crates/assistdms/tests/fixtures` | Sample documents for extraction tests, and `make.py` that regenerates them |
 | `migrations` | SQL migrations, embedded in the binary |
 | `frontend` | Vue 3 app with the web/PWA platform adapter |

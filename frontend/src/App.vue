@@ -3,9 +3,12 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ApiError, api, connected, setCsrfToken, type Me } from './api'
 import AppLink from './AppLink.vue'
 import DocumentView from './DocumentView.vue'
+import HistoryView from './HistoryView.vue'
+import InboxView from './InboxView.vue'
 import LibraryPanel from './LibraryPanel.vue'
 import ModelsPanel from './ModelsPanel.vue'
 import ReviewView from './ReviewView.vue'
+import RulesView from './RulesView.vue'
 import SearchView from './SearchView.vue'
 import { platform } from './platform'
 import { route } from './router'
@@ -23,6 +26,9 @@ const view = computed(() => {
   if (doc) return { name: 'document', id: doc[1], page: Number(route.value.query.get('page')) || 1 }
   if (route.value.path === '/search') return { name: 'search' }
   if (route.value.path === '/review') return { name: 'review' }
+  if (route.value.path === '/inbox') return { name: 'inbox' }
+  if (route.value.path === '/inbox/history') return { name: 'history' }
+  if (route.value.path === '/settings/filing-rules') return { name: 'rules' }
   return { name: 'home' }
 })
 watch(route, () => (error.value = ''))
@@ -92,6 +98,7 @@ const createLibrary = () =>
     <nav v-if="me" aria-label="Main">
       <AppLink to="/">Libraries</AppLink>
       <AppLink to="/search">Search</AppLink>
+      <AppLink to="/inbox">Inbox</AppLink>
       <AppLink to="/review">Review</AppLink>
     </nav>
     <span v-if="me">{{ me.username }} <button type="button" @click="logout">Log out</button></span>
@@ -123,6 +130,9 @@ const createLibrary = () =>
     />
     <SearchView v-else-if="view.name === 'search'" :libraries="me.libraries" @error="report" />
     <ReviewView v-else-if="view.name === 'review'" :libraries="me.libraries" @error="report" />
+    <InboxView v-else-if="view.name === 'inbox'" :libraries="me.libraries" @error="report" />
+    <HistoryView v-else-if="view.name === 'history'" :libraries="me.libraries" @error="report" />
+    <RulesView v-else-if="view.name === 'rules'" :libraries="me.libraries" @error="report" />
     <template v-else>
       <h1>Libraries</h1>
       <LibraryPanel v-for="lib in me.libraries" :key="lib.id" :library="lib" @error="report" />
