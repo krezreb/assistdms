@@ -1,11 +1,13 @@
 //! AssistDMS server: HTTP API, local accounts, library scope and the file catalog.
 
+pub mod analyze;
 mod auth;
 mod documents;
 pub mod embeddings;
 pub mod extract;
 pub mod jobs;
 mod libraries;
+mod review;
 pub mod scan;
 mod sources;
 
@@ -58,6 +60,8 @@ pub struct Config {
     pub ollama_url: Option<String>,
     /// Embedding model the worker builds, e.g. `qwen3-embedding:0.6b`.
     pub embed_model: Option<String>,
+    /// Instruction model for classification and extraction, e.g. `qwen3:4b`.
+    pub chat_model: Option<String>,
 }
 
 impl Default for Config {
@@ -72,6 +76,7 @@ impl Default for Config {
             cache_dir: std::env::temp_dir().join("assistdms-cache"),
             ollama_url: None,
             embed_model: None,
+            chat_model: None,
         }
     }
 }
@@ -106,6 +111,7 @@ impl Config {
         let set = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         cfg.ollama_url = set("OLLAMA_URL").map(|u| u.trim_end_matches('/').to_owned());
         cfg.embed_model = set("EMBED_MODEL");
+        cfg.chat_model = set("CHAT_MODEL");
         Ok(cfg)
     }
 }
@@ -163,6 +169,12 @@ pub fn app(db: PgPool, cfg: Config) -> Router {
             get(documents::preview),
         )
         .route("/v1/search", post(documents::search))
+        .route("/v1/documents/{id}/facts", post(review::add_fact))
+        .route("/v1/facts/{id}/review", post(review::review_fact))
+        .route("/v1/mentions/{id}/review", post(review::review_mention))
+        .route("/v1/review", get(review::pending))
+        .route("/v1/entities", get(review::entities))
+        .route("/v1/document-types", get(review::document_types))
         .route("/v1/embedding-models", get(embeddings::list_models))
         .route(
             "/v1/embedding-models/{id}/activate",

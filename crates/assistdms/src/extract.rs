@@ -18,7 +18,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    Config, embeddings,
+    Config, analyze, embeddings,
     jobs::{self, Done, Job},
     scan,
 };
@@ -141,6 +141,9 @@ pub async fn run(db: &PgPool, cfg: &Config, job: &Job) -> anyhow::Result<Done> {
         .await?;
     if status != "failed" {
         embeddings::enqueue_revision(&mut *tx, revision_id).await?;
+        if cfg.ollama_url.is_some() && cfg.chat_model.is_some() {
+            analyze::enqueue(&mut *tx, revision_id).await?;
+        }
     }
     tx.commit().await?;
     Ok(Done::Completed)

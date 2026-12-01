@@ -66,8 +66,70 @@ export interface DocumentDetail {
   extraction_failure: string | null
   extraction_message: string | null
   extraction_job: string | null
+  language: string | null
+  summary: string | null
+  /** Metadata fields set by a user; analysis leaves them alone. */
+  user_fields: string[]
+  analysis_job: string | null
+  analysis: {
+    model: string
+    status: 'complete' | 'invalid_output'
+    pages_analyzed: number
+    page_count: number
+    error: string | null
+  } | null
+  facts: Fact[]
+  mentions: Mention[]
   available: boolean
   locations: { source_name: string; source_kind: string; rel_path: string; state: string }[]
+}
+
+export type ReviewStatus = 'suggested' | 'confirmed' | 'rejected'
+
+export interface Fact {
+  id: string
+  document_id: string
+  field: string
+  value: string
+  currency: string | null
+  page: number | null
+  quote: string | null
+  /** The quote was found in the page text. */
+  evidence_found: boolean
+  origin: 'model' | 'user'
+  review_status: ReviewStatus
+}
+
+export interface Mention {
+  id: string
+  document_id: string
+  name: string
+  kind: string
+  role: string | null
+  page: number | null
+  quote: string | null
+  evidence_found: boolean
+  entity_id: string | null
+  entity_name: string | null
+  entity_status: 'provisional' | 'confirmed' | null
+  match_reason: string | null
+  review_status: ReviewStatus
+}
+
+export interface DocumentTypes {
+  types: string[]
+  fields: Record<string, { name: string; kind: 'text' | 'date' | 'money' }[]>
+  roles: string[]
+}
+
+let typesCache: Promise<DocumentTypes> | null = null
+/** The document taxonomy and its fields; fetched once per page load. */
+export function documentTypes(): Promise<DocumentTypes> {
+  typesCache ??= api<DocumentTypes>('GET', '/document-types').catch((e) => {
+    typesCache = null
+    throw e
+  })
+  return typesCache
 }
 
 export interface PageText {

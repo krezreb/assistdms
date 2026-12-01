@@ -5,6 +5,7 @@ import AppLink from './AppLink.vue'
 import DocumentView from './DocumentView.vue'
 import LibraryPanel from './LibraryPanel.vue'
 import ModelsPanel from './ModelsPanel.vue'
+import ReviewView from './ReviewView.vue'
 import SearchView from './SearchView.vue'
 import { platform } from './platform'
 import { route } from './router'
@@ -21,6 +22,7 @@ const view = computed(() => {
   const doc = route.value.path.match(/^\/documents\/([0-9a-f-]{36})$/)
   if (doc) return { name: 'document', id: doc[1], page: Number(route.value.query.get('page')) || 1 }
   if (route.value.path === '/search') return { name: 'search' }
+  if (route.value.path === '/review') return { name: 'review' }
   return { name: 'home' }
 })
 watch(route, () => (error.value = ''))
@@ -90,6 +92,7 @@ const createLibrary = () =>
     <nav v-if="me" aria-label="Main">
       <AppLink to="/">Libraries</AppLink>
       <AppLink to="/search">Search</AppLink>
+      <AppLink to="/review">Review</AppLink>
     </nav>
     <span v-if="me">{{ me.username }} <button type="button" @click="logout">Log out</button></span>
   </header>
@@ -119,6 +122,7 @@ const createLibrary = () =>
       @error="report"
     />
     <SearchView v-else-if="view.name === 'search'" :libraries="me.libraries" @error="report" />
+    <ReviewView v-else-if="view.name === 'review'" :libraries="me.libraries" @error="report" />
     <template v-else>
       <h1>Libraries</h1>
       <LibraryPanel v-for="lib in me.libraries" :key="lib.id" :library="lib" @error="report" />

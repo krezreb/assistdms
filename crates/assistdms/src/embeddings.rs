@@ -81,7 +81,7 @@ pub fn chunk_page(text: &str) -> Vec<(usize, usize)> {
 // ---------------------------------------------------------------------------------------------
 // Ollama adapter
 
-fn client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
+pub(crate) fn client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
     // Never through a proxy: the inference service is local by policy (SPEC.md §13.2).
     reqwest::Client::builder()
         .timeout(timeout)
@@ -125,7 +125,7 @@ async fn embed(
 }
 
 /// Digest of the model Ollama currently serves under `name`, if it has it.
-async fn digest(url: &str, name: &str) -> anyhow::Result<Option<String>> {
+pub(crate) async fn digest(url: &str, name: &str) -> anyhow::Result<Option<String>> {
     #[derive(Deserialize)]
     struct Tags {
         models: Vec<Tag>,

@@ -15,6 +15,8 @@ x-app: &app
     # Local embeddings for semantic search. Pull the model first (see README).
     OLLAMA_URL: http://ollama:11434
     EMBED_MODEL: ${EMBED_MODEL:-qwen3-embedding:0.6b}
+    # Local instruction model for classification and extraction; empty disables analysis.
+    CHAT_MODEL: ${CHAT_MODEL-qwen3:4b}
   secrets: [db_password]
   depends_on:
     postgres:
@@ -65,7 +67,8 @@ services:
       - ${INBOX_DIR:-./data/inbox}:/sources/inbox:ro
       - cache:/var/cache/assistdms
 
-  # Local inference, reachable only from the backend network. Embeddings run on the CPU.
+  # Local inference, reachable only from the backend network. Runs on the CPU unless you give
+  # it a GPU (see README).
   ollama:
     image: ollama/ollama:0.40.19
     networks: [backend]
@@ -84,10 +87,13 @@ services:
       - ollama:/root/.ollama
     environment:
       EMBED_MODEL: ${EMBED_MODEL:-qwen3-embedding:0.6b}
+      CHAT_MODEL: ${CHAT_MODEL-qwen3:4b}
     entrypoint:
       - /bin/sh
       - -c
-      - ollama serve & until ollama list >/dev/null 2>&1; do sleep 1; done; ollama pull "$$EMBED_MODEL"
+      - >-
+        ollama serve & until ollama list >/dev/null 2>&1; do sleep 1; done;
+        ollama pull "$$EMBED_MODEL" && { [ -z "$$CHAT_MODEL" ] || ollama pull "$$CHAT_MODEL"; }
 
 secrets:
   db_password:

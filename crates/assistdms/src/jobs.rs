@@ -11,12 +11,17 @@ use sqlx::{PgExecutor, PgPool};
 use tracing::Instrument;
 use uuid::Uuid;
 
-use crate::{Config, embeddings, extract, scan};
+use crate::{Config, analyze, embeddings, extract, scan};
 
 const LEASE: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_secs(2);
 const SCHEDULE_EVERY: Duration = Duration::from_secs(30);
-const KINDS: &[&str] = &["scan_source", "extract_revision", "embed_revision"];
+const KINDS: &[&str] = &[
+    "scan_source",
+    "extract_revision",
+    "embed_revision",
+    "analyze_revision",
+];
 
 #[derive(sqlx::FromRow)]
 pub struct Job {
@@ -143,6 +148,9 @@ pub async fn run_worker(db: PgPool, cfg: Config) -> anyhow::Result<()> {
             if let Err(e) = embeddings::maintain(&db, &cfg).await {
                 tracing::warn!(error = format!("{e:#}"), "embedding maintenance failed");
             }
+            if let Err(e) = analyze::maintain(&db, &cfg).await {
+                tracing::warn!(error = format!("{e:#}"), "analysis backfill failed");
+            }
             next_schedule += SCHEDULE_EVERY;
         }
         if !work_once(&db, &cfg).await? {
@@ -225,6 +233,7 @@ async fn execute(db: &PgPool, cfg: &Config, job: &Job) -> anyhow::Result<Done> {
         }
         "extract_revision" => extract::run(db, cfg, job).await,
         "embed_revision" => embeddings::run(db, cfg, job).await,
+        "analyze_revision" => analyze::run(db, cfg, job).await,
         other => anyhow::bail!("unknown job kind {other}"),
     }
 }

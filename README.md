@@ -2,7 +2,7 @@
 
 Self-hosted document intelligence that runs entirely on your own hardware. The design is in [SPEC.md](SPEC.md).
 
-Status: **M2 read and search.** Local accounts and library roles; read-only archive and inbox sources that are scanned, hashed and catalogued; browser uploads to inboxes; a durable job queue. Every PDF, JPEG, PNG and TIFF is turned into per-page text (Poppler for PDF text, Tesseract OCR in English for scans and images), searchable by words and by identifiers in any punctuation. Documents have a page viewer, editable metadata and an installable PWA. Search also finds passages by meaning, using a local embedding model in Ollama, fused with word search. No AI answers or classification yet.
+Status: **M4 intelligence.** Local accounts and library roles; read-only archive and inbox sources that are scanned, hashed and catalogued; browser uploads to inboxes; a durable job queue. Every PDF, JPEG, PNG and TIFF is turned into per-page text (Poppler for PDF text, Tesseract OCR in English for scans and images), searchable by words and by identifiers in any punctuation. Documents have a page viewer, editable metadata and an installable PWA. Search also finds passages by meaning, using a local embedding model in Ollama, fused with word search. A local instruction model classifies documents and suggests typed details (invoice numbers, totals, medications, ...) and the people and organizations involved, each with the quote it came from, for you to confirm or reject. No AI answers yet.
 
 ## Run with Docker Compose
 
@@ -13,7 +13,7 @@ mkdir -p deploy/data/archive deploy/data/inbox
 sudo chown 10001 deploy/data/inbox    # the web container writes uploads here
 docker compose -f deploy/compose.yaml up -d --build
 
-# Download the embedding model into the ollama volume (needs internet once; ~640 MB).
+# Download the models into the ollama volume (needs internet once; ~640 MB + ~2.5 GB).
 docker compose -f deploy/compose.yaml --profile setup run --rm ollama-pull
 
 # Create the first admin. The password is read from stdin.
@@ -26,6 +26,7 @@ Open http://localhost:8080, create a library, and add a source on mount `archive
 - The worker scans each source every 10 minutes, and when you press "Scan now". A file is catalogued once it has not changed for 30 seconds, then its text is extracted.
 - The worker parses untrusted files: it copies each original to a private `/tmp`, checks its hash, and runs Poppler and Tesseract there with memory, CPU and time limits. Its network reaches only PostgreSQL. Password-protected, damaged and oversize files are marked failed with the reason; other documents carry on.
 - Semantic search: the worker embeds every document with `EMBED_MODEL` (default `qwen3-embedding:0.6b`) and switches search to it when done. Until then, and whenever Ollama or the model is unavailable, search falls back to words only and says so. To change model, pull the new one, set `EMBED_MODEL` and restart: the old model keeps serving while the new one is built, then an instance admin presses "Use for search" under "Search models". Ollama has no network route out.
+- Analysis: with `CHAT_MODEL` (default `qwen3:4b`) the worker classifies each document and extracts details and names. Everything is a suggestion with its evidence quote, checked against the page text; confirm, correct or reject them on the document page or under Review. Fields you edit and facts you confirm or reject are kept when documents are processed again. On a CPU expect about a minute per document; set `CHAT_MODEL=` (empty) to switch analysis off. To use an NVIDIA GPU, add `gpus: all` to the `ollama` service.
 - Page previews live in the `cache` volume. They are derived data; "Extract text again" rebuilds them.
 - A file that disappears is marked missing only after two complete scans and 24 hours. A failed, unmounted or empty source never marks anything missing.
 - The password file is mode 0644 so the container user (uid 10001) can read it. The 0700 directory keeps other host users out.
@@ -46,9 +47,10 @@ MOUNTS=nas=$HOME/Documents cargo run -- serve    # API on 127.0.0.1:8080
 MOUNTS=nas=$HOME/Documents cargo run -- worker   # scans and other jobs
 
 # Optional, for semantic search: Ollama with an embedding model, then add to serve and worker:
-#   OLLAMA_URL=http://127.0.0.1:11434 EMBED_MODEL=qwen3-embedding:0.6b
+#   OLLAMA_URL=http://127.0.0.1:11434 EMBED_MODEL=qwen3-embedding:0.6b CHAT_MODEL=qwen3:4b
 docker run -d --name assistdms-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.40.19
 docker exec assistdms-ollama ollama pull qwen3-embedding:0.6b
+docker exec assistdms-ollama ollama pull qwen3:4b
 
 cd frontend && npm ci && npm run dev              # UI on http://localhost:5173, proxies /api
 ```
@@ -68,6 +70,7 @@ The `assistdms` binary has four commands: `serve`, `worker`, `migrate` and `crea
 | `MAX_PAGES` | Documents with more pages fail extraction as oversize, default 500 |
 | `OLLAMA_URL` | Local Ollama, e.g. `http://127.0.0.1:11434`; without it search is words only |
 | `EMBED_MODEL` | Ollama embedding model the worker builds, e.g. `qwen3-embedding:0.6b` |
+| `CHAT_MODEL` | Ollama instruction model for classification and extraction, e.g. `qwen3:4b`; unset disables analysis |
 | `CACHE_DIR` | Page previews; shared by `serve` (read) and `worker` (write). Default: a folder in the system temp dir |
 | `RUST_LOG` | Log filter, default `info` |
 
@@ -75,7 +78,7 @@ The `assistdms` binary has four commands: `serve`, `worker`, `migrate` and `crea
 
 | Path | Contents |
 |---|---|
-| `crates/assistdms` | Rust server, worker and CLI: API, auth, library scope, scanner, job queue, extraction, embeddings, search |
+| `crates/assistdms` | Rust server, worker and CLI: API, auth, library scope, scanner, job queue, extraction, embeddings, search, analysis and review |
 | `crates/assistdms/tests/fixtures` | Sample documents for extraction tests, and `make.py` that regenerates them |
 | `migrations` | SQL migrations, embedded in the binary |
 | `frontend` | Vue 3 app with the web/PWA platform adapter |

@@ -19,6 +19,7 @@ use crate::{
     auth::CurrentUser,
     embeddings, extract, jobs,
     libraries::require_role,
+    review::{FACT_COLUMNS, FactRow, MENTION_COLUMNS, MentionRow},
     scan::{self, FileStat},
     sources::{EDIT, LibraryFilter, READ},
 };
@@ -76,6 +77,10 @@ struct Detail {
     doc_type: Option<String>,
     tags: Vec<String>,
     notes: Option<String>,
+    language: Option<String>,
+    summary: Option<String>,
+    /// Metadata fields set by a user; analysis leaves them alone.
+    user_fields: Vec<String>,
     version: i32,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -90,6 +95,18 @@ struct Detail {
     extracted_at: Option<DateTime<Utc>>,
     /// State of the latest extraction job, so the UI can show queued/retrying work.
     extraction_job: Option<String>,
+    analysis_job: Option<String>,
+}
+
+#[derive(Serialize, FromRow)]
+struct AnalysisRow {
+    model: String,
+    prompt_version: i32,
+    status: String,
+    pages_analyzed: i32,
+    page_count: i32,
+    error: Option<String>,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -129,11 +146,13 @@ pub async fn detail(
 async fn detail_response(db: &PgPool, id: Uuid) -> Result<Response, ApiError> {
     let detail: Detail = sqlx::query_as(
         "SELECT d.id, d.library_id, d.title, d.document_date, d.doc_type, d.tags, d.notes, \
-           d.version, d.created_at, d.updated_at, r.id AS revision_id, r.mime, r.size_bytes, \
+           d.language, d.summary, d.user_fields, d.version, d.created_at, d.updated_at, r.id AS revision_id, r.mime, r.size_bytes, \
            encode(r.sha256, 'hex') AS sha256, r.page_count, r.extraction_status, \
            r.extraction_failure, r.extraction_message, r.extracted_at, \
            (SELECT state FROM jobs WHERE idempotency_key = 'extract:' || r.id \
-             ORDER BY created_at DESC LIMIT 1) AS extraction_job \
+             ORDER BY created_at DESC LIMIT 1) AS extraction_job, \
+           (SELECT state FROM jobs WHERE idempotency_key = 'analyze:' || r.id \
+             ORDER BY created_at DESC LIMIT 1) AS analysis_job \
          FROM documents d JOIN document_revisions r ON r.id = d.current_revision_id \
          WHERE d.id = $1",
     )
@@ -148,10 +167,35 @@ async fn detail_response(db: &PgPool, id: Uuid) -> Result<Response, ApiError> {
     .bind(detail.revision_id)
     .fetch_all(db)
     .await?;
+    let analysis: Option<AnalysisRow> = sqlx::query_as(
+        "SELECT model, prompt_version, status, pages_analyzed, page_count, error, created_at \
+         FROM analysis_runs WHERE revision_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(detail.revision_id)
+    .fetch_optional(db)
+    .await?;
+    let facts: Vec<FactRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {FACT_COLUMNS} FROM extracted_facts f WHERE f.document_id = $1 \
+         ORDER BY f.field, f.review_status, f.created_at"
+    )))
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    let mentions: Vec<MentionRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {MENTION_COLUMNS} FROM entity_mentions m \
+         LEFT JOIN entities e ON e.id = m.entity_id WHERE m.document_id = $1 \
+         ORDER BY m.review_status, m.role, m.name"
+    )))
+    .bind(id)
+    .fetch_all(db)
+    .await?;
     let etag = format!("\"{}\"", detail.version);
     let mut body = serde_json::to_value(&detail)?;
     body["available"] = locations.iter().any(|l| l.state == "available").into();
     body["locations"] = serde_json::to_value(&locations)?;
+    body["analysis"] = serde_json::to_value(&analysis)?;
+    body["facts"] = serde_json::to_value(&facts)?;
+    body["mentions"] = serde_json::to_value(&mentions)?;
     Ok(([(header::ETAG, etag)], Json(body)).into_response())
 }
 
@@ -165,6 +209,10 @@ pub struct Metadata {
     #[serde(default)]
     tags: Vec<String>,
     notes: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
 }
 
 pub async fn update(
@@ -212,6 +260,23 @@ pub async fn update(
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty());
+    let language = meta
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let summary = meta
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    if language.is_some_and(|l| l.chars().count() > 50)
+        || summary.is_some_and(|s| s.chars().count() > 2000)
+    {
+        return Err(invalid(
+            "language at most 50, summary at most 2000 characters",
+        ));
+    }
     if notes.is_some_and(|n| n.chars().count() > 10_000) {
         return Err(invalid("notes must be at most 10000 characters"));
     }
@@ -219,7 +284,14 @@ pub async fn update(
     let mut tx = st.db.begin().await?;
     let updated: Option<i32> = sqlx::query_scalar(
         "UPDATE documents SET title = $3, document_date = $4, doc_type = $5, tags = $6, \
-           notes = $7, version = version + 1, updated_at = now() \
+           notes = $7, language = $8, summary = $9, version = version + 1, updated_at = now(), \
+           user_fields = ARRAY(SELECT DISTINCT f FROM unnest(user_fields || ARRAY[ \
+             CASE WHEN title IS DISTINCT FROM $3 THEN 'title' END, \
+             CASE WHEN document_date IS DISTINCT FROM $4 THEN 'document_date' END, \
+             CASE WHEN doc_type IS DISTINCT FROM $5 THEN 'doc_type' END, \
+             CASE WHEN language IS DISTINCT FROM $8 THEN 'language' END, \
+             CASE WHEN summary IS DISTINCT FROM $9 THEN 'summary' END]) f \
+             WHERE f IS NOT NULL ORDER BY f) \
          WHERE id = $1 AND version = $2 RETURNING version",
     )
     .bind(id)
@@ -229,6 +301,8 @@ pub async fn update(
     .bind(doc_type)
     .bind(&tags)
     .bind(notes)
+    .bind(language)
+    .bind(summary)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(new_version) = updated else {
