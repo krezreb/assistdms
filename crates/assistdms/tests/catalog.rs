@@ -271,7 +271,7 @@ async fn inbox_takes_each_file_once_and_stores_uploads_safely(db: PgPool) {
     let tiny = assistdms::app(
         db.clone(),
         Config {
-            max_upload_bytes: 4,
+            max_file_bytes: 4,
             ..s.cfg.clone()
         },
     );

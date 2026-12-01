@@ -2,7 +2,7 @@
 
 Self-hosted document intelligence that runs entirely on your own hardware. The design is in [SPEC.md](SPEC.md).
 
-Status: **M1 catalog.** Local accounts and library roles; read-only archive and inbox sources that are scanned, hashed and catalogued into documents and revisions; browser uploads to inboxes; a durable job queue. No text extraction or search yet.
+Status: **M2 read and search.** Local accounts and library roles; read-only archive and inbox sources that are scanned, hashed and catalogued; browser uploads to inboxes; a durable job queue. Every PDF, JPEG, PNG and TIFF is turned into per-page text (Poppler for PDF text, Tesseract OCR in English for scans and images), searchable by words and by identifiers in any punctuation. Documents have a page viewer, editable metadata and an installable PWA. No semantic search or AI yet.
 
 ## Run with Docker Compose
 
@@ -20,21 +20,23 @@ read -rs PW && printf '%s\n' "$PW" | docker compose -f deploy/compose.yaml exec 
 Open http://localhost:8080, create a library, and add a source on mount `archive` or `inbox`.
 
 - Point `ARCHIVE_DIR` and `INBOX_DIR` at your real folders instead of `deploy/data/...`. The archive is mounted read-only everywhere. The inbox is writable only for the web container, for uploads. Files must be readable by uid 10001.
-- The worker scans each source every 10 minutes, and when you press "Scan now". A file is catalogued once it has not changed for 30 seconds.
+- The worker scans each source every 10 minutes, and when you press "Scan now". A file is catalogued once it has not changed for 30 seconds, then its text is extracted.
+- The worker parses untrusted files: it copies each original to a private `/tmp`, checks its hash, and runs Poppler and Tesseract there with memory, CPU and time limits. Its network reaches only PostgreSQL. Password-protected, damaged and oversize files are marked failed with the reason; other documents carry on.
+- Page previews live in the `cache` volume. They are derived data; "Extract text again" rebuilds them.
 - A file that disappears is marked missing only after two complete scans and 24 hours. A failed, unmounted or empty source never marks anything missing.
 - The password file is mode 0644 so the container user (uid 10001) can read it. The 0700 directory keeps other host users out.
-- The stack listens on localhost only. Session cookies are `Secure`, so access from other LAN devices needs HTTPS in front (SPEC.md §11.2).
+- The stack listens on localhost only. Session cookies are `Secure`, so access from other LAN devices needs HTTPS in front (SPEC.md §11.2). Installing the PWA also needs HTTPS (or localhost). Its service worker caches only the app shell, never documents or API responses; offline it shows a disconnected page.
 - `serve` and `worker` apply database migrations on start.
 
 ## Develop
 
-You need Rust 1.94 or later, Node 24 and Docker.
+You need Rust 1.94 or later, Node 24, Docker, and for extraction `poppler-utils`, `tesseract-ocr`, `tesseract-ocr-eng` and `libtiff-tools` (Debian/Ubuntu package names).
 
 ```sh
 docker run -d --name assistdms-pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5432:5432 pgvector/pgvector:0.8.7-pg18-trixie
 export DATABASE_URL=postgres://postgres:dev@127.0.0.1:5432/postgres
 
-cargo test                                        # each test creates a throwaway database
+cargo test                                        # each test creates a throwaway database; needs the tools above
 printf '%s\n' 'a long dev password' | cargo run -- create-user admin --admin
 MOUNTS=nas=$HOME/Documents cargo run -- serve    # API on 127.0.0.1:8080
 MOUNTS=nas=$HOME/Documents cargo run -- worker   # scans and other jobs
@@ -53,14 +55,17 @@ The `assistdms` binary has four commands: `serve`, `worker`, `migrate` and `crea
 | `MOUNTS` | Mount aliases for sources, as `name=/path,name2=/path2` |
 | `SETTLE_SECONDS` | How long a file must be unchanged before it is hashed, default 30 |
 | `MISSING_GRACE_SECONDS` | How long a vanished file stays available, default 86400 |
-| `MAX_UPLOAD_MIB` | Upload size limit, default 250 |
+| `MAX_FILE_MIB` | Largest file accepted for upload or text extraction, default 250 |
+| `MAX_PAGES` | Documents with more pages fail extraction as oversize, default 500 |
+| `CACHE_DIR` | Page previews; shared by `serve` (read) and `worker` (write). Default: a folder in the system temp dir |
 | `RUST_LOG` | Log filter, default `info` |
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `crates/assistdms` | Rust server, worker and CLI: API, auth, library scope, scanner, job queue |
+| `crates/assistdms` | Rust server, worker and CLI: API, auth, library scope, scanner, job queue, extraction, search |
+| `crates/assistdms/tests/fixtures` | Sample documents for extraction tests, and `make.py` that regenerates them |
 | `migrations` | SQL migrations, embedded in the binary |
 | `frontend` | Vue 3 app with the web/PWA platform adapter |
 | `deploy` | Dockerfile and Compose file |

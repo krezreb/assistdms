@@ -1,6 +1,8 @@
 //! AssistDMS server: HTTP API, local accounts, library scope and the file catalog.
 
 mod auth;
+mod documents;
+pub mod extract;
 pub mod jobs;
 mod libraries;
 pub mod scan;
@@ -45,7 +47,12 @@ pub struct Config {
     pub settle: Duration,
     /// How long a vanished file stays available before it is marked missing.
     pub missing_grace: Duration,
-    pub max_upload_bytes: u64,
+    /// Largest file accepted for upload or extraction.
+    pub max_file_bytes: u64,
+    /// Documents with more pages fail extraction as oversize.
+    pub max_pages: u32,
+    /// Page previews; written by the worker, read by the web server.
+    pub cache_dir: PathBuf,
 }
 
 impl Default for Config {
@@ -55,7 +62,9 @@ impl Default for Config {
             static_dir: None,
             settle: Duration::from_secs(30),
             missing_grace: Duration::from_secs(24 * 3600),
-            max_upload_bytes: 250 << 20,
+            max_file_bytes: 250 << 20,
+            max_pages: 500,
+            cache_dir: std::env::temp_dir().join("assistdms-cache"),
         }
     }
 }
@@ -80,7 +89,13 @@ impl Config {
         };
         cfg.settle = Duration::from_secs(number("SETTLE_SECONDS", 30)?);
         cfg.missing_grace = Duration::from_secs(number("MISSING_GRACE_SECONDS", 24 * 3600)?);
-        cfg.max_upload_bytes = number("MAX_UPLOAD_MIB", 250)? << 20;
+        cfg.max_file_bytes = number("MAX_FILE_MIB", 250)? << 20;
+        cfg.max_pages = number("MAX_PAGES", 500)?
+            .try_into()
+            .context("invalid MAX_PAGES")?;
+        if let Some(dir) = std::env::var_os("CACHE_DIR") {
+            cfg.cache_dir = dir.into();
+        }
         Ok(cfg)
     }
 }
@@ -119,7 +134,25 @@ pub fn app(db: PgPool, cfg: Config) -> Router {
         .route("/v1/sources/{id}/scan", post(sources::scan))
         .route("/v1/inboxes/{id}/items", get(sources::inbox_items))
         .route("/v1/inboxes/{id}/uploads", post(sources::upload))
-        .route("/v1/documents", get(sources::documents))
+        .route("/v1/documents", get(documents::list))
+        .route(
+            "/v1/documents/{id}",
+            get(documents::detail).patch(documents::update),
+        )
+        .route("/v1/documents/{id}/reprocess", post(documents::reprocess))
+        .route(
+            "/v1/documents/{id}/revisions/{revision}/original",
+            get(documents::original),
+        )
+        .route(
+            "/v1/documents/{id}/revisions/{revision}/pages/{page}",
+            get(documents::page),
+        )
+        .route(
+            "/v1/documents/{id}/revisions/{revision}/pages/{page}/preview",
+            get(documents::preview),
+        )
+        .route("/v1/search", post(documents::search))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such endpoint") })
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
@@ -133,7 +166,8 @@ pub fn app(db: PgPool, cfg: Config) -> Router {
         let index = ServeFile::new(dir.join("index.html"));
         app = app.fallback_service(ServeDir::new(dir).fallback(index));
     }
-    app.layer(SetResponseHeaderLayer::overriding(
+    // Handlers may set a stricter policy (originals get `sandbox`).
+    app.layer(SetResponseHeaderLayer::if_not_present(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CSP),
     ))

@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { ApiError, api, setCsrfToken, type Me } from './api'
+import { computed, onMounted, ref, watch } from 'vue'
+import { ApiError, api, connected, setCsrfToken, type Me } from './api'
+import AppLink from './AppLink.vue'
+import DocumentView from './DocumentView.vue'
 import LibraryPanel from './LibraryPanel.vue'
+import SearchView from './SearchView.vue'
 import { platform } from './platform'
+import { route } from './router'
+import { clearSearch } from './search'
 
 const me = ref<Me | null>(null)
 const loading = ref(true)
@@ -11,14 +16,30 @@ const username = ref('')
 const password = ref('')
 const libraryName = ref('')
 
+const view = computed(() => {
+  const doc = route.value.path.match(/^\/documents\/([0-9a-f-]{36})$/)
+  if (doc) return { name: 'document', id: doc[1], page: Number(route.value.query.get('page')) || 1 }
+  if (route.value.path === '/search') return { name: 'search' }
+  return { name: 'home' }
+})
+watch(route, () => (error.value = ''))
+
 function signedIn(user: Me) {
   me.value = user
   setCsrfToken(user.csrf_token)
 }
 
+/** Drops everything private held in memory (SPEC.md §11.2). */
 function signedOut() {
   me.value = null
   setCsrfToken('')
+  clearSearch()
+}
+
+function report(e: unknown) {
+  if (e instanceof ApiError && e.status === 401) signedOut()
+  if (e instanceof ApiError && e.status === 0) return // shown as the disconnected banner
+  error.value = e instanceof Error ? e.message : String(e)
 }
 
 async function run(action: () => Promise<void>) {
@@ -26,20 +47,21 @@ async function run(action: () => Promise<void>) {
   try {
     await action()
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401) signedOut()
-    error.value = e instanceof Error ? e.message : String(e)
+    report(e)
   }
 }
 
-onMounted(async () => {
+async function loadMe() {
   try {
     signedIn(await api<Me>('GET', '/me'))
   } catch (e) {
-    if (!(e instanceof ApiError && e.status === 401)) error.value = String(e)
+    if (!(e instanceof ApiError && e.status === 401)) report(e)
   } finally {
     loading.value = false
   }
-})
+}
+
+onMounted(loadMe)
 
 const login = () =>
   run(async () => {
@@ -63,24 +85,42 @@ const createLibrary = () =>
 
 <template>
   <header>
-    <strong>AssistDMS</strong>
+    <strong><AppLink to="/">AssistDMS</AppLink></strong>
+    <nav v-if="me" aria-label="Main">
+      <AppLink to="/">Libraries</AppLink>
+      <AppLink to="/search">Search</AppLink>
+    </nav>
     <span v-if="me">{{ me.username }} <button type="button" @click="logout">Log out</button></span>
   </header>
   <main>
+    <p v-if="!connected" role="alert" class="offline">
+      Disconnected from the AssistDMS server.
+      <button type="button" @click="loadMe">Reconnect</button>
+    </p>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <p v-if="loading">Loading…</p>
-    <form v-else-if="!me" @submit.prevent="login">
-      <h1>Sign in</h1>
-      <label>Username <input v-model="username" autocomplete="username" required /></label>
-      <label>
-        Password
-        <input v-model="password" type="password" autocomplete="current-password" required />
-      </label>
-      <button>Sign in</button>
-    </form>
+    <template v-else-if="!me">
+      <form v-if="connected" @submit.prevent="login">
+        <h1>Sign in</h1>
+        <label>Username <input v-model="username" autocomplete="username" required /></label>
+        <label>
+          Password
+          <input v-model="password" type="password" autocomplete="current-password" required />
+        </label>
+        <button>Sign in</button>
+      </form>
+    </template>
+    <DocumentView
+      v-else-if="view.name === 'document'"
+      :id="view.id!"
+      :page="view.page!"
+      :libraries="me.libraries"
+      @error="report"
+    />
+    <SearchView v-else-if="view.name === 'search'" :libraries="me.libraries" @error="report" />
     <template v-else>
       <h1>Libraries</h1>
-      <LibraryPanel v-for="lib in me.libraries" :key="lib.id" :library="lib" @error="error = $event" />
+      <LibraryPanel v-for="lib in me.libraries" :key="lib.id" :library="lib" @error="report" />
       <p v-if="!me.libraries.length">You are not a member of any library yet.</p>
       <form v-if="me.is_admin" @submit.prevent="createLibrary">
         <label>New library <input v-model="libraryName" required maxlength="200" /></label>
@@ -98,7 +138,7 @@ const createLibrary = () =>
 }
 body {
   margin: 0 auto;
-  max-width: 40rem;
+  max-width: 72rem;
   padding: 1rem;
 }
 header {
@@ -119,6 +159,14 @@ label {
 }
 .error {
   color: #d33;
+}
+.offline {
+  padding: 0.5rem;
+  border: 1px solid currentColor;
+}
+nav {
+  display: flex;
+  gap: 1rem;
 }
 footer {
   margin-top: 2rem;

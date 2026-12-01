@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { api, upload, type DocumentRow, type Library, type Source } from './api'
+import AppLink from './AppLink.vue'
 
 const props = defineProps<{ library: Library }>()
-const emit = defineEmits<{ error: [message: string] }>()
+const emit = defineEmits<{ error: [error: unknown] }>()
 
 const sources = ref<Source[]>([])
 const documents = ref<DocumentRow[]>([])
@@ -17,7 +18,7 @@ async function attempt(action: () => Promise<unknown>) {
   try {
     await action()
   } catch (e) {
-    emit('error', e instanceof Error ? e.message : String(e))
+    emit('error', e)
   }
 }
 
@@ -101,7 +102,11 @@ function scanStatus(s: Source) {
     <p v-if="!documents.length">No documents yet.</p>
     <ul>
       <li v-for="d in documents" :key="d.id">
-        {{ d.title }} <small>{{ d.mime }}, {{ Math.ceil(d.size_bytes / 1024) }} KiB</small>
+        <AppLink :to="`/documents/${d.id}`">{{ d.title }}</AppLink>
+        <small>
+          {{ d.mime }}, {{ Math.ceil(d.size_bytes / 1024) }} KiB<template v-if="d.page_count">, {{ d.page_count }} page(s)</template>
+          <template v-if="d.extraction_status !== 'done'"> — text {{ d.extraction_status }}</template>
+        </small>
         <strong v-if="!d.available"> — original missing</strong>
       </li>
     </ul>

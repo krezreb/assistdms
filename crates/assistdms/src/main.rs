@@ -10,7 +10,8 @@ use tokio::signal::unix::{SignalKind, signal};
 const USAGE: &str = "usage: assistdms serve | worker | migrate | create-user <username> [--admin]
   create-user reads the password from the first line of stdin
   env: DATABASE_URL, DATABASE_PASSWORD_FILE, LISTEN (default 127.0.0.1:8080), STATIC_DIR,
-       MOUNTS (name=/path,...), SETTLE_SECONDS, MISSING_GRACE_SECONDS, MAX_UPLOAD_MIB";
+       MOUNTS (name=/path,...), SETTLE_SECONDS, MISSING_GRACE_SECONDS, MAX_FILE_MIB, MAX_PAGES,
+       CACHE_DIR";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

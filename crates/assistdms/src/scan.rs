@@ -114,6 +114,32 @@ pub fn valid_relative_path(path: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.contains(['\\', '\0']))
 }
 
+/// Opens a catalogued file read-only, refusing symlinks and paths that resolve outside the
+/// source folder. Returns the file and its stat at open time.
+// ponytail: check-then-open leaves a small symlink-swap window; use openat2(RESOLVE_BENEATH |
+// RESOLVE_NO_SYMLINKS) if sources can be written by untrusted users.
+pub fn open_original(
+    cfg: &Config,
+    mount: &str,
+    path: &str,
+    rel_path: &str,
+) -> io::Result<(File, FileStat)> {
+    let root = source_root(cfg, mount, path).map_err(io::Error::other)?;
+    let full = root.join(rel_path);
+    if !valid_relative_path(rel_path) || fs::symlink_metadata(&full)?.file_type().is_symlink() {
+        return Err(io::Error::other("not a regular file inside the source"));
+    }
+    if !full.canonicalize()?.starts_with(&root) {
+        return Err(io::Error::other("path resolves outside the source"));
+    }
+    let file = File::open(&full)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok((file, FileStat::of(&meta)))
+}
+
 /// Records that `rel_path` in `source` now holds the hashed bytes. Same bytes anywhere in the
 /// library share one revision and document; new bytes at a known path become a new revision
 /// of the document that was there.
@@ -172,6 +198,7 @@ pub async fn catalog(
                 .bind(document_id)
                 .execute(&mut *conn)
                 .await?;
+            crate::jobs::enqueue_extraction(&mut *conn, revision_id).await?;
             (revision_id, document_id, true)
         }
     };

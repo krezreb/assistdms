@@ -25,8 +25,8 @@ use crate::{
     scan::{self, FileStat, Hashed, Source},
 };
 
-const EDIT: &[&str] = &["admin", "editor"];
-const READ: &[&str] = &["admin", "editor", "viewer"];
+pub const EDIT: &[&str] = &["admin", "editor"];
+pub const READ: &[&str] = &["admin", "editor", "viewer"];
 
 /// Mount aliases an admin can register sources under; host paths stay private.
 pub async fn mounts(State(st): State<AppState>, _user: CurrentUser) -> Json<Vec<String>> {
@@ -35,7 +35,7 @@ pub async fn mounts(State(st): State<AppState>, _user: CurrentUser) -> Json<Vec<
 
 #[derive(Deserialize)]
 pub struct LibraryFilter {
-    library_id: Option<Uuid>,
+    pub library_id: Option<Uuid>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -254,7 +254,7 @@ pub async fn upload(
     })?;
     let upload_id = Uuid::new_v4();
     let partial = root.join(format!(".upload-{upload_id}.part"));
-    let written = write_upload(&partial, body, st.cfg.max_upload_bytes).await;
+    let written = write_upload(&partial, body, st.cfg.max_file_bytes).await;
     let (sha256, head) = match written {
         Ok(done) => done,
         Err(e) => {
@@ -326,39 +326,4 @@ async fn write_upload(
     }
     file.sync_all().await?;
     Ok((hasher.finalize().to_vec(), head))
-}
-
-#[derive(Serialize, FromRow)]
-pub struct DocumentRow {
-    id: Uuid,
-    library_id: Uuid,
-    title: String,
-    mime: String,
-    size_bytes: i64,
-    sha256: String,
-    available: bool,
-    created_at: DateTime<Utc>,
-}
-
-pub async fn documents(
-    State(st): State<AppState>,
-    user: CurrentUser,
-    Query(filter): Query<LibraryFilter>,
-) -> Result<Json<Vec<DocumentRow>>, ApiError> {
-    // ponytail: newest 200 only; the document list with cursor pagination comes in M2.
-    let rows = sqlx::query_as(
-        "SELECT d.id, d.library_id, d.title, r.mime, r.size_bytes, encode(r.sha256, 'hex') AS sha256, \
-           EXISTS (SELECT 1 FROM file_locations l WHERE l.revision_id = r.id AND l.state = 'available') AS available, \
-           d.created_at \
-         FROM documents d \
-         JOIN library_members m ON m.library_id = d.library_id AND m.user_id = $1 \
-         JOIN document_revisions r ON r.id = d.current_revision_id \
-         WHERE $2::uuid IS NULL OR d.library_id = $2 \
-         ORDER BY d.created_at DESC, d.id LIMIT 200",
-    )
-    .bind(user.id)
-    .bind(filter.library_id)
-    .fetch_all(&st.db)
-    .await?;
-    Ok(Json(rows))
 }

@@ -83,3 +83,32 @@ pub async fn login(app: &Router, username: &str) -> Session {
     let cookie = cookie.split(';').next().unwrap().to_owned();
     (cookie, me["csrf_token"].as_str().unwrap().to_owned())
 }
+
+/// Sends a request with extra headers and returns status, headers and the raw body.
+pub async fn raw(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    session: &Session,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, &session.0)
+        .header("x-csrf-token", &session.1);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let req = match body {
+        Some(b) => req
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    };
+    let res = app.clone().oneshot(req.unwrap()).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    (status, headers, bytes.to_vec())
+}

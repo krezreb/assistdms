@@ -31,6 +31,7 @@ services:
     secrets: [db_password]
     volumes:
       - pgdata:/var/lib/postgresql
+    networks: [backend]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "assistdms", "-d", "assistdms"]
       interval: 5s
@@ -40,6 +41,7 @@ services:
 
   web:
     <<: *app
+    networks: [backend, edge]
     ports:
       # Localhost only. LAN access needs HTTPS in front (SPEC.md §11.2, §13.1).
       - "127.0.0.1:8080:8080"
@@ -47,17 +49,31 @@ services:
       - ${ARCHIVE_DIR:-./data/archive}:/sources/archive:ro
       # Writable only here: browser uploads land in the inbox.
       - ${INBOX_DIR:-./data/inbox}:/sources/inbox
+      - cache:/var/cache/assistdms:ro
 
+  # Parses untrusted files: no network beyond PostgreSQL, sources read-only, scratch in /tmp.
   worker:
     <<: *app
     command: ["worker"]
+    networks: [backend]
+    tmpfs: [/tmp]
     volumes:
       - ${ARCHIVE_DIR:-./data/archive}:/sources/archive:ro
       - ${INBOX_DIR:-./data/inbox}:/sources/inbox:ro
+      - cache:/var/cache/assistdms
 
 secrets:
   db_password:
     file: ./secrets/db_password
 
+networks:
+  # No route out: PostgreSQL and the worker cannot reach the LAN or internet (SPEC.md §13.2).
+  backend:
+    internal: true
+  # Only for publishing the web port.
+  edge:
+
 volumes:
   pgdata:
+  # Page previews; rebuilt by reprocessing if lost.
+  cache:

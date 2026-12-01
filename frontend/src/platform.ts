@@ -28,13 +28,12 @@ const unsupported = () =>
 
 export const platform: PlatformAdapter = {
   kind: matchMedia('(display-mode: standalone)').matches ? 'pwa' : 'web',
-  // installablePwa turns on with the web manifest and service worker (M2).
   capabilities: {
     nativeOpen: false,
     revealOriginal: false,
     discoverRoots: false,
     copyLocalPath: false,
-    installablePwa: false,
+    installablePwa: 'serviceWorker' in navigator,
   },
   openOriginal: unsupported,
   revealOriginal: unsupported,

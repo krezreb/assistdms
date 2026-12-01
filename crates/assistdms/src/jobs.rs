@@ -11,12 +11,12 @@ use sqlx::{PgExecutor, PgPool};
 use tracing::Instrument;
 use uuid::Uuid;
 
-use crate::{Config, scan};
+use crate::{Config, extract, scan};
 
 const LEASE: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_secs(2);
 const SCHEDULE_EVERY: Duration = Duration::from_secs(30);
-const KINDS: &[&str] = &["scan_source"];
+const KINDS: &[&str] = &["scan_source", "extract_revision"];
 
 #[derive(sqlx::FromRow)]
 pub struct Job {
@@ -56,6 +56,20 @@ pub async fn enqueue(db: &PgPool, kind: &str, key: &str, payload: Value) -> sqlx
     };
     tx.commit().await?;
     Ok(id)
+}
+
+/// Queues text extraction for a new revision, inside the cataloguing transaction.
+pub async fn enqueue_extraction(db: impl PgExecutor<'_>, revision_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO jobs (kind, idempotency_key, payload) \
+         VALUES ('extract_revision', 'extract:' || $1, jsonb_build_object('revision_id', $1)) \
+         ON CONFLICT (idempotency_key) WHERE state IN ('queued', 'running', 'retry_wait') \
+         DO NOTHING",
+    )
+    .bind(revision_id)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Claims the most urgent due job, including running jobs whose lease expired.
@@ -128,14 +142,21 @@ pub async fn run_worker(db: PgPool, cfg: Config) -> anyhow::Result<()> {
             schedule_due_scans(&db).await?;
             next_schedule += SCHEDULE_EVERY;
         }
-        match claim(&db, KINDS, LEASE).await? {
-            Some(job) => run_one(&db, &cfg, job).await?,
-            None => tokio::time::sleep(IDLE_POLL).await,
+        if !work_once(&db, &cfg).await? {
+            tokio::time::sleep(IDLE_POLL).await;
         }
     }
 }
 
-async fn run_one(db: &PgPool, cfg: &Config, job: Job) -> anyhow::Result<()> {
+/// Runs one due job, if any. Returns whether there was one.
+pub async fn work_once(db: &PgPool, cfg: &Config) -> anyhow::Result<bool> {
+    match claim(db, KINDS, LEASE).await? {
+        Some(job) => run_one(db, cfg, job).await.map(|()| true),
+        None => Ok(false),
+    }
+}
+
+pub async fn run_one(db: &PgPool, cfg: &Config, job: Job) -> anyhow::Result<()> {
     let span = tracing::info_span!("job", id = %job.id, kind = %job.kind, attempt = job.attempts);
     run_leased(db, cfg, job).instrument(span).await
 }
@@ -143,7 +164,14 @@ async fn run_one(db: &PgPool, cfg: &Config, job: Job) -> anyhow::Result<()> {
 async fn run_leased(db: &PgPool, cfg: &Config, job: Job) -> anyhow::Result<()> {
     if job.attempts > job.max_attempts {
         // A job that keeps killing its worker is reclaimed until attempts run out.
-        fail(db, &job, "too many attempts").await?;
+        if fail(db, &job, "too many attempts").await? {
+            give_up(
+                db,
+                &job,
+                "the worker stopped while processing it too many times",
+            )
+            .await?;
+        }
         return Ok(());
     }
     let work = execute(db, cfg, &job);
@@ -160,28 +188,49 @@ async fn run_leased(db: &PgPool, cfg: &Config, job: Job) -> anyhow::Result<()> {
         }
     };
     match result {
-        Ok(()) => {
+        Ok(Done::Completed) => {}
+        Ok(Done::Pending) => {
             if !complete(db, &job).await? {
                 tracing::warn!("lease lost before completion");
             }
         }
         Err(err) => {
-            tracing::warn!(error = format!("{err:#}"), "job failed");
-            fail(db, &job, &format!("{err:#}")).await?;
+            let error = format!("{err:#}");
+            tracing::warn!(error, "job failed");
+            if fail(db, &job, &error).await? && job.attempts >= job.max_attempts {
+                give_up(db, &job, &error).await?;
+            }
         }
     }
     Ok(())
 }
 
-async fn execute(db: &PgPool, cfg: &Config, job: &Job) -> anyhow::Result<()> {
+/// What a handler did with its job on success.
+pub enum Done {
+    /// The handler completed the job itself, atomically with publishing its results.
+    Completed,
+    /// The worker should mark the job succeeded.
+    Pending,
+}
+
+async fn execute(db: &PgPool, cfg: &Config, job: &Job) -> anyhow::Result<Done> {
     match job.kind.as_str() {
         "scan_source" => {
             let source: Uuid = serde_json::from_value(job.payload["source_id"].clone())?;
             scan::scan_source(db, cfg, source).await?;
-            Ok(())
+            Ok(Done::Pending)
         }
+        "extract_revision" => extract::run(db, cfg, job).await,
         other => anyhow::bail!("unknown job kind {other}"),
     }
+}
+
+/// Records a job's final failure where users can see it.
+async fn give_up(db: &PgPool, job: &Job, error: &str) -> anyhow::Result<()> {
+    if job.kind == "extract_revision" {
+        extract::give_up(db, job, error).await?;
+    }
+    Ok(())
 }
 
 /// Enqueues a scan for every enabled source whose last scan started over an interval ago.
