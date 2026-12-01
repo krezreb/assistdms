@@ -32,6 +32,15 @@ const refresh = () =>
 
 const scan = (source: Source) => attempt(() => api('POST', `/sources/${source.id}/scan`))
 
+const removeSource = (source: Source) =>
+  confirm(
+    `Remove the source "${source.name}"?\n\nIts files stay on disk. Documents found only in this source leave the library, with their text, details and reviews; adding the folder again starts over.`,
+  ) &&
+  attempt(async () => {
+    await api('DELETE', `/sources/${source.id}`)
+    await refresh()
+  })
+
 const addSource = () =>
   attempt(async () => {
     await api('POST', '/sources', { library_id: props.library.id, ...draft.value })
@@ -70,6 +79,7 @@ function scanStatus(s: Source) {
         <strong>{{ s.name }}</strong> ({{ s.kind }}, {{ s.path ? `${s.mount}/${s.path}` : s.mount }}) —
         {{ s.available }} files, {{ s.missing }} missing — {{ scanStatus(s) }}
         <button v-if="canEdit" type="button" @click="scan(s)">Scan now</button>
+        <button v-if="isAdmin" type="button" @click="removeSource(s)">Remove</button>
         <label v-if="canEdit && s.kind === 'inbox'">
           Upload to {{ s.name }}
           <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff" @change="uploadFiles(s, $event)" />

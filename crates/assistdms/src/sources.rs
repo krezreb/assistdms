@@ -238,6 +238,75 @@ pub async fn scan(
     Ok((StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))))
 }
 
+/// Unregisters a source. Files on disk are never touched. Documents that were found only in
+/// this source leave the library with their text, details and reviews; filing rules, proposals
+/// and history that point into it go too.
+pub async fn remove(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let source = load_source(&st.db, &user, id, &["admin"]).await?;
+    let mut tx = st.db.begin().await?;
+    // Approvals key-share this row, so none can start a move while we check and delete.
+    sqlx::query("SELECT 1 FROM sources WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let moving: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM filing_operations WHERE (from_source_id = $1 \
+           OR to_source_id = $1) AND phase NOT IN ('completed', 'failed'))",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if moving {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "a filing move into or out of this source has not finished",
+        ));
+    }
+    let documents: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT r.document_id FROM file_locations l \
+         JOIN document_revisions r ON r.id = l.revision_id WHERE l.source_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM sources WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    // ponytail: their page previews stay in the cache volume until it is cleared.
+    let removed = sqlx::query(
+        "DELETE FROM documents d WHERE d.id = ANY($1) AND NOT EXISTS (SELECT 1 \
+           FROM document_revisions r JOIN file_locations l ON l.revision_id = r.id \
+           WHERE r.document_id = d.id)",
+    )
+    .bind(&documents)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE jobs SET state = 'cancelled', finished_at = now() \
+         WHERE idempotency_key = 'scan:' || $1 AND state IN ('queued', 'retry_wait')",
+    )
+    .bind(id.to_string())
+    .execute(&mut *tx)
+    .await?;
+    audit(
+        &mut *tx,
+        Some(user.id),
+        "source.delete",
+        Some(source.library_id),
+        Some(id),
+        json!({ "documents_removed": removed }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "documents_removed": removed })))
+}
+
 async fn enqueue_scan(db: &PgPool, source_id: Uuid) -> sqlx::Result<Uuid> {
     let payload = json!({ "source_id": source_id });
     jobs::enqueue(db, "scan_source", &format!("scan:{source_id}"), payload).await

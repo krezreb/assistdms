@@ -268,6 +268,13 @@ async fn proposals_wait_for_approval_and_filing_keeps_identity(db: PgPool) {
     // The worker never moves files; the filer does, after approval.
     let (status, op) = t.decide(&item, "approve").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{op}");
+    let s = &t.s;
+    let remove = |id: String| async move {
+        let uri = format!("/api/v1/sources/{id}");
+        call(&s.app, "DELETE", &uri, Some(&s.alice), None).await
+    };
+    // A source cannot be removed while a move into or out of it is pending.
+    assert_eq!(remove(t.archive.clone()).await.0, StatusCode::CONFLICT);
     t.s.work().await;
     assert!(t.inbox_path("digital.pdf").exists());
     t.file().await;
@@ -340,6 +347,30 @@ async fn proposals_wait_for_approval_and_filing_keeps_identity(db: PgPool) {
     let history = t.s.get("/api/v1/filing-operations").await;
     assert_eq!(history[0]["can_undo"], true);
     assert_eq!(history[0]["to_path"], target);
+
+    // Removing both sources unregisters them, their documents and filing history, and leaves
+    // every file where it is.
+    let docs = t.s.get("/api/v1/documents").await.as_array().unwrap().len() as u64;
+    let (status, body) = remove(t.archive.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = remove(t.inbox.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["documents_removed"], docs,
+        "the moved document went with the inbox"
+    );
+    assert_eq!(t.s.get("/api/v1/sources").await, json!([]));
+    assert_eq!(t.s.get("/api/v1/documents").await, json!([]));
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM filing_operations) + (SELECT count(*) FROM filing_rules) \
+           + (SELECT count(*) FROM document_revisions)",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    assert!(t.archive_path(target).exists() && t.inbox_path("scanned.pdf").exists());
+    assert_eq!(remove(t.inbox.clone()).await.0, StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrator = "assistdms::MIGRATOR")]

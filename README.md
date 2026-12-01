@@ -19,7 +19,7 @@ make setpassword   # create the first admin, asking for the password twice
 
 There are no default credentials. `make setpassword` also resets a forgotten password and signs that user out everywhere; `make setpassword user=bob` does it for another account (`admin=1` makes it an instance admin). Without make, the same steps are `assistdms set-password <user> [--admin]` with the password on stdin, run in the `web` container.
 
-Open http://localhost:8080, create a library, and add a source by picking a folder under the `archive` or `inbox` mount. To use another port, set `WEB_PORT` (e.g. `make up WEB_PORT=9090`, or set it in `deploy/.env`: `cp deploy/.env.tpl deploy/.env` gives a commented template of every setting). `WEB_BIND` (default `127.0.0.1`) sets the host address it listens on.
+Open http://localhost:8080, create a library, and add a source by picking a folder under the `archive` or `inbox` mount. Library admins can remove a source again: its files stay on disk, and documents found only there leave the library with their details and reviews. To use another port, set `WEB_PORT` (e.g. `make up WEB_PORT=9090`, or set it in `deploy/.env`: `cp deploy/.env.tpl deploy/.env` gives a commented template of every setting). `WEB_BIND` (default `127.0.0.1`) sets the host address it listens on.
 
 - Point `ARCHIVE_DIR` and `INBOX_DIR` at your real folders instead of `deploy/data/...`. The archive is mounted read-only everywhere. The inbox is writable only for the web container, for uploads. Files must be readable by uid 10001.
 - The worker scans each source every 10 minutes, and when you press "Scan now". A file is catalogued once it has not changed for 30 seconds, then its text is extracted.

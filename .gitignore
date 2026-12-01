@@ -5,3 +5,4 @@
 /deploy/data
 /deploy/.env
 __pycache__/
+/data/

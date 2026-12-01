@@ -23,7 +23,7 @@ use axum::{
     extract::State,
     http::{HeaderValue, Request, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool, migrate::Migrator};
@@ -162,6 +162,7 @@ pub fn app(db: PgPool, cfg: Config) -> Router {
         .route("/v1/mounts", get(sources::mounts))
         .route("/v1/folders", get(sources::folders))
         .route("/v1/sources", get(sources::list).post(sources::create))
+        .route("/v1/sources/{id}", delete(sources::remove))
         .route("/v1/sources/{id}/scan", post(sources::scan))
         .route("/v1/inboxes/{id}/items", get(inbox::items))
         .route("/v1/inboxes/{id}", patch(inbox::update_inbox))
