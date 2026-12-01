@@ -34,6 +34,55 @@ pub async fn mounts(State(st): State<AppState>, _user: CurrentUser) -> Json<Vec<
 }
 
 #[derive(Deserialize)]
+pub struct FolderQuery {
+    library_id: Uuid,
+    /// `mount/folder/...`; empty lists the mounts.
+    #[serde(default)]
+    path: String,
+}
+
+/// Lists sub-folders for the source picker (library admins). Only folders inside configured
+/// mounts are shown: no files, links or hidden entries, and never a host path.
+pub async fn folders(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Query(q): Query<FolderQuery>,
+) -> Result<Json<Value>, ApiError> {
+    require_role(&st.db, &user, q.library_id, &["admin"]).await?;
+    let full = q.path.trim_matches('/');
+    if full.is_empty() {
+        let mounts: Vec<&String> = st.cfg.mounts.keys().collect();
+        return Ok(Json(
+            json!({ "path": "", "folders": mounts, "truncated": false }),
+        ));
+    }
+    let not_found = || ApiError(StatusCode::NOT_FOUND, "folder not found");
+    let (mount, path) = split_mount_path(&st.cfg, full).ok_or_else(not_found)?;
+    let root = scan::source_root(&st.cfg, mount, path).map_err(|_| not_found())?;
+    let mut names = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !name.starts_with('.') && entry.file_type()?.is_dir() {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    })
+    .await??;
+    names.sort_by_key(|n| n.to_lowercase());
+    // ponytail: first 500 folders only; add a filter box if a mount has more at one level.
+    let truncated = names.len() > 500;
+    names.truncate(500);
+    Ok(Json(
+        json!({ "path": full, "folders": names, "truncated": truncated }),
+    ))
+}
+
+#[derive(Deserialize)]
 pub struct LibraryFilter {
     pub library_id: Option<Uuid>,
 }
@@ -87,11 +136,22 @@ pub async fn list(
 #[derive(Deserialize)]
 pub struct NewSource {
     library_id: Uuid,
+    /// Defaults to the folder's name.
+    #[serde(default)]
     name: String,
     kind: String,
-    mount: String,
+    /// `mount/folder/...`: a configured mount name, then folders inside it. (Older clients
+    /// send the mount separately; it is then prefixed.)
     #[serde(default)]
     path: String,
+    mount: Option<String>,
+}
+
+/// Splits `mount/folder/...` into a configured mount and a valid relative path.
+fn split_mount_path<'a>(cfg: &crate::Config, full: &'a str) -> Option<(&'a str, &'a str)> {
+    let full = full.trim_matches('/');
+    let (mount, path) = full.split_once('/').unwrap_or((full, ""));
+    (cfg.mounts.contains_key(mount) && scan::valid_relative_path(path)).then_some((mount, path))
 }
 
 pub async fn create(
@@ -100,20 +160,28 @@ pub async fn create(
     Json(new): Json<NewSource>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     require_role(&st.db, &user, new.library_id, &["admin"]).await?;
-    let path = new.path.trim_matches('/');
-    let name = new.name.trim();
-    if !(1..=200).contains(&name.chars().count())
-        || !["archive", "inbox"].contains(&new.kind.as_str())
-    {
-        return Err(ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "need a name and kind archive or inbox",
-        ));
+    let full = match &new.mount {
+        Some(m) => format!("{m}/{}", new.path.trim_matches('/')),
+        None => new.path.clone(),
+    };
+    let invalid = |m| ApiError(StatusCode::UNPROCESSABLE_ENTITY, m);
+    let (mount, path) = split_mount_path(&st.cfg, &full).ok_or(invalid(
+        "choose a folder inside one of the configured mounts",
+    ))?;
+    if scan::source_root(&st.cfg, mount, path).is_err() {
+        return Err(invalid("that folder does not exist or is not readable"));
     }
-    if !st.cfg.mounts.contains_key(&new.mount) || !scan::valid_relative_path(path) {
-        return Err(ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "unknown mount or invalid path",
+    let name = match new.name.trim() {
+        "" => path
+            .rsplit('/')
+            .next()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(mount),
+        n => n,
+    };
+    if name.chars().count() > 200 || !["archive", "inbox"].contains(&new.kind.as_str()) {
+        return Err(invalid(
+            "need a name of at most 200 characters and kind archive or inbox",
         ));
     }
     let mut tx = st.db.begin().await?;
@@ -122,7 +190,7 @@ pub async fn create(
            (path = '' OR $3 = '' OR path = $3 OR starts_with($3, path || '/') OR starts_with(path, $3 || '/')))",
     )
     .bind(new.library_id)
-    .bind(&new.mount)
+    .bind(mount)
     .bind(path)
     .fetch_one(&mut *tx)
     .await?;
@@ -139,7 +207,7 @@ pub async fn create(
     .bind(new.library_id)
     .bind(name)
     .bind(&new.kind)
-    .bind(&new.mount)
+    .bind(mount)
     .bind(path)
     .fetch_one(&mut *tx)
     .await?;

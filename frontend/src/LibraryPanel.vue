@@ -2,14 +2,14 @@
 import { onMounted, ref } from 'vue'
 import { api, upload, type DocumentRow, type Library, type Source } from './api'
 import AppLink from './AppLink.vue'
+import FolderPicker from './FolderPicker.vue'
 
 const props = defineProps<{ library: Library }>()
 const emit = defineEmits<{ error: [error: unknown] }>()
 
 const sources = ref<Source[]>([])
 const documents = ref<DocumentRow[]>([])
-const mounts = ref<string[]>([])
-const draft = ref({ name: '', kind: 'archive', mount: '', path: '' })
+const draft = ref({ name: '', kind: 'archive', path: '' })
 const canEdit = props.library.role !== 'viewer'
 const isAdmin = props.library.role === 'admin'
 const query = `?library_id=${props.library.id}`
@@ -35,7 +35,7 @@ const scan = (source: Source) => attempt(() => api('POST', `/sources/${source.id
 const addSource = () =>
   attempt(async () => {
     await api('POST', '/sources', { library_id: props.library.id, ...draft.value })
-    draft.value = { name: '', kind: 'archive', mount: '', path: '' }
+    draft.value = { name: '', kind: 'archive', path: '' }
     await refresh()
   })
 
@@ -49,7 +49,6 @@ const uploadFiles = (source: Source, event: Event) =>
 
 onMounted(async () => {
   await refresh()
-  if (isAdmin) await attempt(async () => (mounts.value = await api<string[]>('GET', '/mounts')))
 })
 
 function scanStatus(s: Source) {
@@ -68,7 +67,7 @@ function scanStatus(s: Source) {
     <p v-if="!sources.length">No sources yet.</p>
     <ul>
       <li v-for="s in sources" :key="s.id">
-        <strong>{{ s.name }}</strong> ({{ s.kind }}, {{ s.mount }}:/{{ s.path }}) —
+        <strong>{{ s.name }}</strong> ({{ s.kind }}, {{ s.path ? `${s.mount}/${s.path}` : s.mount }}) —
         {{ s.available }} files, {{ s.missing }} missing — {{ scanStatus(s) }}
         <button v-if="canEdit" type="button" @click="scan(s)">Scan now</button>
         <label v-if="canEdit && s.kind === 'inbox'">
@@ -80,7 +79,7 @@ function scanStatus(s: Source) {
 
     <form v-if="isAdmin" @submit.prevent="addSource">
       <h3>Add source</h3>
-      <label>Name <input v-model="draft.name" required maxlength="200" /></label>
+      <FolderPicker v-model="draft.path" :library-id="library.id" @error="emit('error', $event)" />
       <label>
         Kind
         <select v-model="draft.kind">
@@ -89,13 +88,10 @@ function scanStatus(s: Source) {
         </select>
       </label>
       <label>
-        Mount
-        <select v-model="draft.mount" required>
-          <option v-for="m in mounts" :key="m" :value="m">{{ m }}</option>
-        </select>
+        Name
+        <input v-model="draft.name" maxlength="200" :placeholder="draft.path.split('/').filter(Boolean).pop() ?? ''" />
       </label>
-      <label>Folder inside the mount <input v-model="draft.path" placeholder="e.g. Archive/2025" /></label>
-      <button>Add source</button>
+      <button :disabled="!draft.path">Add source</button>
     </form>
 
     <h3>Documents</h3>

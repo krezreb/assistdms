@@ -7,20 +7,19 @@ Status: **M6 assistant.** Local accounts and library roles; read-only archive an
 ## Run with Docker Compose
 
 ```sh
-mkdir -m 700 -p deploy/secrets
-(umask 022; openssl rand -hex 32 > deploy/secrets/db_password)
-mkdir -p deploy/data/archive deploy/data/inbox
-sudo chown 10001 deploy/data/inbox deploy/data/archive  # uploads; filing writes into the archive
-docker compose -f deploy/compose.yaml up -d --build
+make dbinit        # data folders, database password, PostgreSQL and migrations (safe to repeat)
+make up            # build and start; another port: make up WEB_PORT=8599
+make down          # stop (keeps your files, the database and the models)
 
 # Download the models into the ollama volume (needs internet once; ~640 MB + ~2.5 GB).
 docker compose -f deploy/compose.yaml --profile setup run --rm ollama-pull
 
-# Create the first admin. The password is read from stdin.
-read -rs PW && printf '%s\n' "$PW" | docker compose -f deploy/compose.yaml exec -T web assistdms create-user admin --admin
+make setpassword   # create the first admin, asking for the password twice
 ```
 
-Open http://localhost:8080, create a library, and add a source on mount `archive` or `inbox`. To use another port, set `WEB_PORT` (e.g. `WEB_PORT=9090 docker compose -f deploy/compose.yaml up -d`, or set it in `deploy/.env`: `cp deploy/.env.tpl deploy/.env` gives a commented template of every setting). `WEB_BIND` (default `127.0.0.1`) sets the host address it listens on.
+There are no default credentials. `make setpassword` also resets a forgotten password and signs that user out everywhere; `make setpassword user=bob` does it for another account (`admin=1` makes it an instance admin). Without make, the same steps are `assistdms set-password <user> [--admin]` with the password on stdin, run in the `web` container.
+
+Open http://localhost:8080, create a library, and add a source by picking a folder under the `archive` or `inbox` mount. To use another port, set `WEB_PORT` (e.g. `make up WEB_PORT=9090`, or set it in `deploy/.env`: `cp deploy/.env.tpl deploy/.env` gives a commented template of every setting). `WEB_BIND` (default `127.0.0.1`) sets the host address it listens on.
 
 - Point `ARCHIVE_DIR` and `INBOX_DIR` at your real folders instead of `deploy/data/...`. The archive is mounted read-only everywhere. The inbox is writable only for the web container, for uploads. Files must be readable by uid 10001.
 - The worker scans each source every 10 minutes, and when you press "Scan now". A file is catalogued once it has not changed for 30 seconds, then its text is extracted.
@@ -61,7 +60,7 @@ docker exec assistdms-ollama ollama pull qwen3:4b
 cd frontend && npm ci && npm run dev              # UI on http://localhost:5173, proxies /api
 ```
 
-The `assistdms` binary has five commands: `serve`, `worker`, `filer`, `migrate` and `create-user <username> [--admin]`. It reads these environment variables:
+The `assistdms` binary has six commands: `serve`, `worker`, `filer`, `migrate`, `create-user <username> [--admin]` and `set-password <username> [--admin]`. It reads these environment variables:
 
 | Variable | Purpose |
 |---|---|

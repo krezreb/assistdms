@@ -336,3 +336,57 @@ async fn expired_leases_are_reclaimed_and_stale_workers_fenced(db: PgPool) {
         "backing off"
     );
 }
+
+#[sqlx::test(migrator = "assistdms::MIGRATOR")]
+async fn sources_are_picked_as_one_path_inside_a_mount(db: PgPool) {
+    let s = setup(&db).await;
+    fs::create_dir_all(s.root.join(".hidden")).unwrap();
+    // A link leading out of the mount.
+    std::os::unix::fs::symlink(std::env::temp_dir(), s.root.join("link")).unwrap();
+    fs::write(s.root.join("file.pdf"), PDF_A).unwrap();
+    let folders = |path: &str| format!("/api/v1/folders?library_id={}&path={path}", s.library);
+
+    assert_eq!(s.get(&folders("")).await["folders"], json!(["nas"]));
+    // Folders only: no files, hidden entries or links.
+    assert_eq!(
+        s.get(&folders("nas")).await["folders"],
+        json!(["archive", "inbox"])
+    );
+    assert_eq!(
+        s.get(&folders("nas/archive")).await["folders"],
+        json!(["sub"])
+    );
+    for bad in ["nas/../..", "nas/link", "elsewhere", "nas/missing"] {
+        let (status, _) = call(&s.app, "GET", &folders(bad), Some(&s.alice), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad}");
+    }
+
+    let add = |path: &str| {
+        let body = json!({ "library_id": s.library, "kind": "inbox", "path": path });
+        let (app, alice) = (s.app.clone(), s.alice.clone());
+        async move { call(&app, "POST", "/api/v1/sources", Some(&alice), Some(body)).await }
+    };
+    assert_eq!(add("nas/missing").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        add("elsewhere/inbox").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (status, _) = add("/nas/inbox/").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sources = s.get("/api/v1/sources").await;
+    assert_eq!(
+        (
+            &sources[0]["name"],
+            &sources[0]["mount"],
+            &sources[0]["path"]
+        ),
+        (&json!("inbox"), &json!("nas"), &json!("inbox"))
+    );
+
+    // Only library admins can browse.
+    assistdms::create_user(&db, "bob", PW, false).await.unwrap();
+    let bob = login(&s.app, "bob").await;
+    let (status, _) = call(&s.app, "GET", &folders("nas"), Some(&bob), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    fs::remove_dir_all(&s.root).unwrap();
+}

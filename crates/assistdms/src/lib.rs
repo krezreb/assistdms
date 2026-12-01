@@ -35,7 +35,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-pub use auth::create_user;
+pub use auth::{create_user, set_password};
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 
@@ -160,6 +160,7 @@ pub fn app(db: PgPool, cfg: Config) -> Router {
             put(libraries::set_member).delete(libraries::remove_member),
         )
         .route("/v1/mounts", get(sources::mounts))
+        .route("/v1/folders", get(sources::folders))
         .route("/v1/sources", get(sources::list).post(sources::create))
         .route("/v1/sources/{id}/scan", post(sources::scan))
         .route("/v1/inboxes/{id}/items", get(inbox::items))

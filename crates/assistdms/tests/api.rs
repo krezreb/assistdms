@@ -120,3 +120,33 @@ async fn failed_logins_are_throttled(db: PgPool) {
     }
     assert_eq!(attempt(PW).await.0, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[sqlx::test(migrator = "assistdms::MIGRATOR")]
+async fn set_password_creates_or_resets_and_signs_out(db: PgPool) {
+    let (id, created) = assistdms::set_password(&db, "admin", PW, true)
+        .await
+        .unwrap();
+    assert!(created);
+    let app = assistdms::app(db.clone(), assistdms::Config::default());
+    let old = login(&app, "admin").await;
+    assert!(
+        assistdms::set_password(&db, "Admin", "short", false)
+            .await
+            .is_err()
+    );
+
+    let new_pw = "another long password";
+    let (same, created) = assistdms::set_password(&db, "Admin", new_pw, false)
+        .await
+        .unwrap();
+    assert_eq!((same, created), (id, false));
+    let (status, _) = call(&app, "GET", "/api/v1/me", Some(&old), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "old sessions are revoked");
+    let creds = json!({ "username": "admin", "password": new_pw });
+    let (status, me) = call(&app, "POST", "/api/v1/session", None, Some(creds)).await;
+    assert_eq!(
+        (status, me["is_admin"].as_bool()),
+        (StatusCode::OK, Some(true)),
+        "never demoted"
+    );
+}

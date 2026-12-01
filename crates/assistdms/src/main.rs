@@ -9,7 +9,9 @@ use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str =
     "usage: assistdms serve | worker | filer | migrate | create-user <username> [--admin]
-  create-user reads the password from the first line of stdin
+       | set-password <username> [--admin]
+  create-user and set-password read the password from the first line of stdin;
+  set-password creates the user if needed and signs out its sessions
   env: DATABASE_URL, DATABASE_PASSWORD_FILE, LISTEN (default 127.0.0.1:8080), STATIC_DIR,
        MOUNTS (name=/path,...), SETTLE_SECONDS, MISSING_GRACE_SECONDS, MAX_FILE_MIB, MAX_PAGES,
        CACHE_DIR, OLLAMA_URL, EMBED_MODEL, CHAT_MODEL, ASK_MODEL, ASK_CONTEXT_TOKENS";
@@ -63,6 +65,21 @@ async fn main() -> anyhow::Result<()> {
             let db = connect().await?;
             let id = assistdms::create_user(&db, username, password, !flags.is_empty()).await?;
             println!("created user {username} ({id})");
+            Ok(())
+        }
+        ["set-password", username, flags @ ..] if flags.is_empty() || flags == ["--admin"] => {
+            let mut password = String::new();
+            std::io::stdin().lock().read_line(&mut password)?;
+            let password = password.trim_end_matches(['\r', '\n']);
+            let db = connect().await?;
+            let (id, created) =
+                assistdms::set_password(&db, username, password, !flags.is_empty()).await?;
+            let what = if created {
+                "created user"
+            } else {
+                "set password for"
+            };
+            println!("{what} {username} ({id})");
             Ok(())
         }
         _ => {

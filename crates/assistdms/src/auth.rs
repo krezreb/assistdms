@@ -232,6 +232,53 @@ pub async fn create_user(
     Ok(id)
 }
 
+/// Sets a user's password, creating the user if needed (`set-password` CLI). Existing sessions
+/// of that user are revoked. `admin` makes the user an instance admin; it never demotes.
+/// Returns the user id and whether the user was created.
+pub async fn set_password(
+    db: &PgPool,
+    username: &str,
+    password: &str,
+    admin: bool,
+) -> anyhow::Result<(Uuid, bool)> {
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE lower(username) = lower($1)")
+            .bind(username)
+            .fetch_optional(db)
+            .await?;
+    let Some(id) = existing else {
+        return Ok((create_user(db, username, password, admin).await?, true));
+    };
+    anyhow::ensure!(
+        password.chars().count() >= MIN_PASSWORD_CHARS,
+        "password must be at least {MIN_PASSWORD_CHARS} characters"
+    );
+    let password = password.to_owned();
+    let hash = tokio::task::spawn_blocking(move || hash_password(&password)).await??;
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $2, is_admin = is_admin OR $3 WHERE id = $1")
+        .bind(id)
+        .bind(hash)
+        .bind(admin)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    audit(
+        &mut *tx,
+        None,
+        "user.set_password",
+        None,
+        Some(id),
+        json!({ "made_admin": admin }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((id, false))
+}
+
 /// Failed logins per username.
 // ponytail: in-process map; move to PostgreSQL if the API ever runs as several replicas.
 // Anyone can lock a username out for FAILURE_WINDOW; acceptable on a household LAN.
