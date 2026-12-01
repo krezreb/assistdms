@@ -1,6 +1,7 @@
 //! AssistDMS server: HTTP API, local accounts, library scope and the file catalog.
 
 pub mod analyze;
+mod assistant;
 mod auth;
 mod documents;
 pub mod embeddings;
@@ -64,6 +65,10 @@ pub struct Config {
     pub embed_model: Option<String>,
     /// Instruction model for classification and extraction, e.g. `qwen3:4b`.
     pub chat_model: Option<String>,
+    /// Model for assistant answers; `chat_model` if unset (e.g. `qwen3:8b` on a GPU).
+    pub ask_model: Option<String>,
+    /// Context window for assistant answers, in tokens (SPEC.md §10.2 starts at 4096).
+    pub ask_context: u32,
 }
 
 impl Default for Config {
@@ -79,6 +84,8 @@ impl Default for Config {
             ollama_url: None,
             embed_model: None,
             chat_model: None,
+            ask_model: None,
+            ask_context: 4096,
         }
     }
 }
@@ -114,6 +121,11 @@ impl Config {
         cfg.ollama_url = set("OLLAMA_URL").map(|u| u.trim_end_matches('/').to_owned());
         cfg.embed_model = set("EMBED_MODEL");
         cfg.chat_model = set("CHAT_MODEL");
+        cfg.ask_model = set("ASK_MODEL");
+        cfg.ask_context = number("ASK_CONTEXT_TOKENS", 4096)?
+            .clamp(2048, 131_072)
+            .try_into()
+            .context("invalid ASK_CONTEXT_TOKENS")?;
         Ok(cfg)
     }
 }
@@ -187,6 +199,7 @@ pub fn app(db: PgPool, cfg: Config) -> Router {
             get(documents::preview),
         )
         .route("/v1/search", post(documents::search))
+        .route("/v1/ask", post(assistant::ask))
         .route("/v1/documents/{id}/facts", post(review::add_fact))
         .route("/v1/facts/{id}/review", post(review::review_fact))
         .route("/v1/mentions/{id}/review", post(review::review_mention))

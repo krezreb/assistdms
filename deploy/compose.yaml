@@ -17,6 +17,9 @@ x-app: &app
     EMBED_MODEL: ${EMBED_MODEL:-qwen3-embedding:0.6b}
     # Local instruction model for classification and extraction; empty disables analysis.
     CHAT_MODEL: ${CHAT_MODEL-qwen3:4b}
+    # Assistant answers: CHAT_MODEL unless set (e.g. qwen3:8b on an 8 GB GPU), and its context.
+    ASK_MODEL: ${ASK_MODEL:-}
+    ASK_CONTEXT_TOKENS: ${ASK_CONTEXT_TOKENS:-4096}
   secrets: [db_password]
   depends_on:
     postgres:
@@ -48,8 +51,9 @@ services:
     <<: *app
     networks: [backend, edge]
     ports:
-      # Localhost only. LAN access needs HTTPS in front (SPEC.md §11.2, §13.1).
-      - "127.0.0.1:8080:8080"
+      # Host port WEB_PORT (default 8080) on WEB_BIND (default localhost only). Binding beyond
+      # localhost needs HTTPS in front for LAN access (SPEC.md §11.2, §13.1).
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8080"
     volumes:
       - ${ARCHIVE_DIR:-./data/archive}:/sources/archive:ro
       # Writable only here: browser uploads land in the inbox.

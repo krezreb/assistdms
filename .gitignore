@@ -3,4 +3,5 @@
 /frontend/dist
 /deploy/secrets
 /deploy/data
+/deploy/.env
 __pycache__/

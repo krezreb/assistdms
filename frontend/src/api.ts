@@ -245,6 +245,67 @@ export interface EmbeddingModel {
   total: number
 }
 
+export interface Evidence {
+  id: string
+  document_id: string
+  title: string
+  page: number
+  excerpt: string
+}
+
+/**
+ * Streams an assistant answer (server-sent events over a POST). Calls `onEvent` for each event
+ * in order: started, tool_result, citation, delta, warning, completed or error.
+ */
+export async function askStream(
+  body: { question: string; library_ids?: string[] },
+  onEvent: (name: string, data: any) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  let res: Response
+  try {
+    res = await fetch('/api/v1/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (e) {
+    if (signal.aborted) return
+    connected.value = false
+    throw new ApiError(0, 'Cannot reach the server.')
+  }
+  connected.value = true
+  if (!res.ok) {
+    const problem = await res.json().catch(() => null)
+    throw new ApiError(res.status, problem?.detail ?? `${res.status} ${res.statusText}`)
+  }
+  const reader = res.body!.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let end
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, end)
+        buffer = buffer.slice(end + 2)
+        let name = ''
+        let data = ''
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event: ')) name = line.slice(7)
+          else if (line.startsWith('data: ')) data += line.slice(6)
+        }
+        if (name && data) onEvent(name, JSON.parse(data))
+      }
+    }
+  } catch (e) {
+    if (!signal.aborted) throw e
+  }
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {

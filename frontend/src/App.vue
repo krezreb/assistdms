@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ApiError, api, connected, setCsrfToken, type Me } from './api'
 import AppLink from './AppLink.vue'
+import AskView from './AskView.vue'
 import DocumentView from './DocumentView.vue'
 import HistoryView from './HistoryView.vue'
 import InboxView from './InboxView.vue'
@@ -26,6 +27,7 @@ const view = computed(() => {
   if (doc) return { name: 'document', id: doc[1], page: Number(route.value.query.get('page')) || 1 }
   if (route.value.path === '/search') return { name: 'search' }
   if (route.value.path === '/review') return { name: 'review' }
+  if (route.value.path === '/ask') return { name: 'ask' }
   if (route.value.path === '/inbox') return { name: 'inbox' }
   if (route.value.path === '/inbox/history') return { name: 'history' }
   if (route.value.path === '/settings/filing-rules') return { name: 'rules' }
@@ -98,6 +100,7 @@ const createLibrary = () =>
     <nav v-if="me" aria-label="Main">
       <AppLink to="/">Libraries</AppLink>
       <AppLink to="/search">Search</AppLink>
+      <AppLink to="/ask">Ask</AppLink>
       <AppLink to="/inbox">Inbox</AppLink>
       <AppLink to="/review">Review</AppLink>
     </nav>
@@ -130,6 +133,7 @@ const createLibrary = () =>
     />
     <SearchView v-else-if="view.name === 'search'" :libraries="me.libraries" @error="report" />
     <ReviewView v-else-if="view.name === 'review'" :libraries="me.libraries" @error="report" />
+    <AskView v-else-if="view.name === 'ask'" :libraries="me.libraries" @error="report" />
     <InboxView v-else-if="view.name === 'inbox'" :libraries="me.libraries" @error="report" />
     <HistoryView v-else-if="view.name === 'history'" :libraries="me.libraries" @error="report" />
     <RulesView v-else-if="view.name === 'rules'" :libraries="me.libraries" @error="report" />

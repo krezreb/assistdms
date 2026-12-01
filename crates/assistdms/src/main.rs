@@ -12,7 +12,7 @@ const USAGE: &str =
   create-user reads the password from the first line of stdin
   env: DATABASE_URL, DATABASE_PASSWORD_FILE, LISTEN (default 127.0.0.1:8080), STATIC_DIR,
        MOUNTS (name=/path,...), SETTLE_SECONDS, MISSING_GRACE_SECONDS, MAX_FILE_MIB, MAX_PAGES,
-       CACHE_DIR, OLLAMA_URL, EMBED_MODEL, CHAT_MODEL";
+       CACHE_DIR, OLLAMA_URL, EMBED_MODEL, CHAT_MODEL, ASK_MODEL, ASK_CONTEXT_TOKENS";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
