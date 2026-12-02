@@ -8,7 +8,8 @@ Status: **M6 assistant.** Local accounts and library roles; read-only archive an
 
 ```sh
 make dbinit        # data folders, database password, PostgreSQL and migrations (safe to repeat)
-make up            # build and start; another port: make up WEB_PORT=8599
+make up            # start; another port: make up WEB_PORT=8599
+make up_build      # rebuild the images first (after pulling new code)
 make down          # stop (keeps your files, the database and the models)
 
 # Download the models into the ollama volume (needs internet once; ~640 MB + ~2.5 GB).

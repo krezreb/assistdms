@@ -8,11 +8,12 @@ PG_IMAGE := pgvector/pgvector:0.8.7-pg18-trixie
 user ?= admin
 ADMIN_FLAG := $(if $(or $(admin),$(filter admin,$(user))),--admin)
 
-.PHONY: help dbinit up down setpassword
+.PHONY: help dbinit up up_build down setpassword
 
 help:
 	@echo "make dbinit                  data folders, database password, PostgreSQL and migrations"
-	@echo "make up [WEB_PORT=8080]      build and start everything in the background"
+	@echo "make up [WEB_PORT=8080]      start everything in the background"
+	@echo "make up_build [WEB_PORT=...] rebuild the images, then start (after code changes)"
 	@echo "make down                    stop and remove the containers (data and volumes are kept)"
 	@echo "make setpassword [user=admin] [admin=1]"
 	@echo "                             set (or create) a user's password; signs out its sessions"
@@ -35,9 +36,9 @@ dbinit:
 	$(COMPOSE) build web
 	$(COMPOSE) run --rm web migrate
 
-up:
+up up_build:
 	@test -s deploy/secrets/db_password || { echo "Run 'make dbinit' first." >&2; exit 1; }
-	$(if $(WEB_PORT),WEB_PORT=$(WEB_PORT)) $(COMPOSE) up -d --build
+	$(if $(WEB_PORT),WEB_PORT=$(WEB_PORT)) $(COMPOSE) up -d $(if $(filter up_build,$@),--build)
 	@echo "AssistDMS: http://$$($(COMPOSE) port web 8080)"
 
 down:
