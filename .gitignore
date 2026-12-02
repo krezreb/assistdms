@@ -6,3 +6,4 @@
 /deploy/.env
 __pycache__/
 /data/
+*.*.drawio.bkp
